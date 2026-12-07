@@ -1,0 +1,355 @@
+# Rogue Mantis: checkpoint 0.5.4 status
+
+0.5.4 rigs everyone. Every character is portable (a recipe of a few bytes: a species is a seed, a person is ~30 bytes
+of parts and materials) and now animatable.
+
+* **Creatures have skeletons** (`src/rpg_bestiary.cpp`, "the rig"):
+  * The anatomy places each joint at rest.
+  * Forward kinematics turns each leg joint by joint: shoulder, elbow, knee, fetlock; hip, stifle, hock, fetlock. The
+    trunk, neck, head, jaw and tail move with the pose.
+  * The sculpted forms hang on the bones, so the body stays whole in any pose.
+  * Two-legged hunters stride and swing their arms. Serpents slither. Birds and bats flap. Wisps bob.
+  * Anything sculpted can fall: the whole body tips over and comes to rest on the ground.
+* **Clips, authored as gaits and held poses (no cost on the device):**
+  * Stand: two frames of breathing.
+  * Strike: gathering, then the lunge with the jaw open.
+  * Walk: four frames, lateral sequence, with the head nodding and the tail swinging.
+  * Run: four frames, a rotary gallop, stretched out with the tail streaming.
+  * Hurt: braced and flinching.
+  * Down: legs folded, head to the ground, eyes shut.
+* **People walk** (`src/kit.cpp`):
+  * Four walk frames.
+  * The lifted foot rises under the hip while the other bears the weight.
+  * The body bobs and the weight shifts over the planted foot.
+  * The arms swing against the legs, and trousers, hose, boots and greaves follow the feet.
+* **In the game:**
+  * Every actor tracks its speed and stride.
+  * Creatures pick a clip from what they're doing: dying, hurt, striking, running, walking or standing. People pick a
+    walk frame from their stride.
+* **Painting is done ahead, one frame per pump:**
+  * A frame not yet painted is queued and the standing frame stands in until it's ready, so there's never a stall.
+  * About 0.5 ms a frame on the host. Estimated 15–30 ms on the Core2, paced one per frame.
+* **Caches (PSRAM):**
+  * Creatures: 16 near and 48 far frames.
+  * People: 16 near and 96 far frames (six frames each).
+* **Next:** move the painting to the second core and cache painted frames on the SD card (/rogue/cache), so nothing is
+  painted twice; ship the named cast pre-painted; rig the people's faces (blinks, talking) and gestures; spell effects.
+
+
+
+0.5.3 sculpts the creatures (`src/sculpt.h`). No more balloon animals.
+
+* **One surface, not stuck-together shapes:**
+  * Every skull, muzzle, jaw, neck, chest, barrel, haunch and leg bone is a solid with depth.
+  * Within a layer they melt into each other (a smooth union of height), so shoulders flow into forelegs, thighs out of
+    the haunch, muzzles out of skulls, and the silhouette fills each join with a fillet.
+  * Layers keep apart what should stay apart: far-side legs, ears and arms, and the hard parts (horns, hooves, claws,
+    armour plates). Depth decides what's in front.
+  * The lighting comes from the slope of that real surface, never from the outline.
+* **Coats follow the body:**
+  * Countershading: the pale belly, throat and underjaw are wherever the surface faces the ground, dithered into the
+    hide with no seam.
+  * Dark saddles, and stripes and spots that wrap round the barrel.
+* **Faces:**
+  * Each animal gets an eye that fits it: a prey animal's dark eye, a hunter's round pupil, a cat's or a drake's slit,
+    a goat's bar.
+  * Also a lid line, a glint, nostrils, a mouth line, and teeth on the hunters.
+  * Noses: dark leather, a boar's disc, an ox's muffle.
+* **Anatomy:**
+  * Legs have a shoulder, elbow, knee and fetlock in front, and a hip, stifle, hock and fetlock behind.
+  * Deer carry their heads high on long necks.
+  * The ox has a dewlap; cats have whisker pads.
+  * Ears are flattened, one each side.
+  * Antlers branch, horns curl.
+  * Armour is overlapping plates along the back.
+* **Drakes** have a reptile's head (long skull, brow ridge, jaw and teeth, swept-back horns, slit eyes), spines down the
+  back and a thick tapering tail, under the membrane wing.
+* **Two-legged hunters** stoop forward on digitigrade legs, claws raised at the chest. **Brutes** are slabs of shoulder on
+  short legs, knuckle-walking, heads slung low, tusked. Their near arms draw with a contour where they cross the body.
+* **Serpents** are one tapering tube. **Birds** have a fan of flight feathers. **Toads** squat with their elbows out.
+* **Next:** spell visuals and effects; people's faces and hands; carried weapons shown in hand.
+
+
+
+0.5.2 adds the roads' hostile people, the drake's wing, and a world of things to carry (`src/rpg_items.cpp`).
+
+* **Hostile bands, dressed by the kit:**
+  * Bandits on the roads.
+  * Moth-cultists near standing stones and shrines.
+  * Brute war-parties beyond 600 m.
+  * Each one is a real person built from parts, with a name.
+* **The drake's wing:** an arm with a wrist, four finger-bones, a scalloped membrane between them and a thumb claw.
+* **Things are rolled from parts:**
+  * Every carried thing combines a base, a material, a quality and sometimes an enchantment.
+  * **Bases:** 12 weapons, 6 armours, 3 charms, draughts, food, pelts, horn, herbs, gems and relics.
+  * **Materials:** bronze, iron, steel, silver, bone, thornwood, dreamwood, moonglass, hide and quilting. Each material
+    changes damage, speed, armour and value.
+  * **Quality:** crude, plain, fine, masterwork or dreamt.
+  * **Enchantments:**
+    * Weapons: swift, biting, thirsting, of hollowbane, of the hunt, of embers.
+    * Armour and charms: of the fox (harder to notice), of warding, of the wayfarer (stamina), of starlight (magicka).
+  * Names are built from the same parts, e.g. "THIRSTING MOONGLASS HALBERD" or "FINE BONE TALISMAN OF STARLIGHT".
+  * Silver and hollowbane bite the hollows and the moth-cult.
+* **Where things come from:**
+  * Ruins: anything, better the farther from the first fire.
+  * Delve hoards: deep gear plus something to sell.
+  * Raiders: what they carried. Brutes carry better; cultists carry charms.
+  * Cutpurses: draughts. Hollows: relics. The mire knight: good arms.
+  * Grazers and hunters: pelts and horn (more with beast-lore).
+  * A land's elite always leaves something masterwork.
+* **The bag:** twelve slots, with draughts stacking.
+  * GEAR page: tap once to read a thing, tap again to wield, wear or drink it. DROP leaves it behind.
+* **Trade both ways:**
+  * Each trader stocks a few rolled pieces of their own for the day. Nobody carries crude gear.
+  * The SELL tab buys anything you carry.
+  * Prices follow Perception and Mercantile.
+* **Seen in the host test:** `snaps/loot.txt` lists 120 rolls across five tiers.
+* **Next:** spell visuals and effects; carried weapons shown in hand; more art passes (faces, hands, the plain two-legged
+  hunters).
+
+
+
+0.5.1 rebuilds the shapes, people and creatures alike, and lights them by their true form.
+
+* **Form, not outline:**
+  * Every shape writes its own surface normal as it's painted: heads and busts are ellipsoids, limbs capsules along the
+    bone, torsos a body-width cylinder, skirts a cone. The bake lights those normals.
+  * Details (eyes, stitches, markings) never break the form beneath them.
+* **People:**
+  * A real torso silhouette (neck base, sloped or square shoulders, armpit, ribcage, bust, underbust, waist, hips) and
+    arms hung from the shoulders, with a jointed elbow, puffed chemise sleeves, cuffs, hands with a thumb, and shaped
+    boots.
+  * A body per person: bust, hips, waist and neckline vary, with modest or bold cuts by role and temperament.
+  * Low square necklines show period cleavage: two forms pressed up by the bodice, meeting in a short shadow.
+  * Bell skirts with a curved hem; hair is a domed crown that stops at the hairline.
+* **Creatures, by anatomy:**
+  * The species' name decides its form.
+  * Four-legged animals are a chest and haunch joined by a barrel: boars heavy-chested and tusked, deer long-legged with
+    antlers, goats bearded, hares small with tall ears, oxen massive and horned, wolves lean with long snouts, cats low
+    with long tails, toads squat.
+  * Front legs straight, hind legs with the backward hock, hooves or paws.
+  * Two-legged hunters stoop on bent legs with long clawed arms; brutes are broad and tusked.
+  * Mantises and beetles are segmented with raptorial forelegs; spiders are eight-legged with eye clusters.
+  * Serpents are a body of curves; moths have eye-spotted wings; bats have finger-boned membranes; birds have
+    primaries and a fanned tail; drakes are winged great cats.
+  * Coats: a dark back, stripes or spots.
+* **The folk:** people of their own kin, built by the kit: small, long-eared, eyes that catch the light, skins of moss,
+  ash, dusk or clay by land, dressed in their own clothes.
+* **Next:** the drake's wing; hostile humanoid bands (bandits, cultists, brute war-parties) built by the kit.
+
+
+
+0.5.0 adds the **bestiary**: every world dreams its own animals (`src/rpg_bestiary.cpp`).
+
+* **48 species a world:** 8 lands (by bearing from the first fire) × 6 niches.
+* **The niches:**
+  * Grazers keep their distance and bolt when you rush them; the big ones turn and fight when hunted.
+  * Hunters run in packs.
+  * Lurkers wait until you're within a few paces, then strike.
+  * Fliers and drifting wisps.
+  * The FOLK: small sentient people of the wild, who talk in their own way and know where beasts den.
+  * One ELITE per land, found only far out: the thing the land's stories are about.
+* **One roll per species:**
+  * A body plan (four-footed, two-footed, winged, serpentine, many-legged, wisp), a size, and parts (horns, antlers,
+    spines, mane, tusks, club tail, extra eyes, shell).
+  * Materials from its land: rime and pale fur in the north, ash and dust in the canyons, salt and shell on the coast,
+    moss and jewel-colours in the rainforest, ink and lantern-silk in the east.
+  * Its name, stats and journal line, all agreeing: a THORN-BACKED BOAR has thorns on its back and hits like a boar.
+* **Painted by the shared painter:** far frames in the palette; near frames in true colour with fur, scale and a glint
+  in the eye, on the near layer.
+* **Out in the wild:**
+  * Day brings mostly grazing herds, some hunters, the folk and fliers. Night brings hunters, lurkers, fliers and the
+    dream's own nightmares.
+  * WATCH any creature to learn it (Beastlore); HUNT grazers for meat; GREET the folk.
+  * The journal's FOLK page counts the creatures of this world you've seen. A fall brings a new world and new animals.
+* **Saves:** version 5 to 6 (a new world on first boot of this build).
+* **Next pass:** the four-footed bodies want articulated legs and head shapes by kind (long snouts, cats' faces,
+  bovine heads).
+
+
+
+0.4.2 brings people up close: **two levels of detail**, a **true-colour near layer**, and the kit re-proportioned toward
+the reference sheet.
+
+* **Two frames per person:**
+  * Far: 48 × 64, in the world's palette.
+  * Near: 96 × 128, painted from the same recipe at twice the size, with a full portrait. Eyes have white, iris, lid and
+    lash; brows have shape; the nose throws a shadow; lips are two tones and catch the light; cheekbones lift; age shows
+    at eyes and mouth. Hair falls in strands with sheen; cloth falls in folds with a stitched hem.
+  * The canvas paints at any scale and places single pixels at half-units for this.
+* **The cross-fade:** within a few paces the near frame dissolves in over the far one through a band of distance, so
+  there is no pop.
+* **The near layer:**
+  * People close to you are painted again into the display's full-resolution 320 × 240 overlay, in true colour (no
+    palette, no dither), lit by the scene's own light.
+  * They are masked by the world: the renderer stamps their pixels, so anything in front still hides them.
+* **Painting ahead:** near frames are painted as people approach, one per frame, into their own PSRAM cache.
+* **The figures:**
+  * Heads about a quarter of the height, as in the reference, and strong outlines.
+  * Women: bust, waist and hip curve; bodices cross-laced over white chemise sleeves; a scoop neckline; skirts that fall
+    from the hips.
+  * Men: a squarer chest and jaw, heavier brows.
+  * True colour gets rounded form: light from the upper left rolls round the figure into shade.
+
+
+
+0.4.1 adds **interiors**. Orrin's tower is enterable, furnished, and four floors high.
+
+* **Going in:** target the tower and ENTER. The door swings open on lamplight, the doorway widens until the light is all
+  there is, and the study comes up out of it. No load and no black; the stair is the same, briefer.
+* **The room:** drawn by the renderer (`render_interior.inc`) as a round room cast column by column.
+  * Coursed stone with mortar and a skirting, plank floors with staggered ends, a woven rug, radiating beams.
+  * Arched windows show the actual sky outside (stars at night); the ground floor's doorway shows the day; the
+    observatory has an open hatch on the sky.
+  * The light is the room's own (candles, brazier, cauldron, crystal, the windows by day) and it flickers.
+* **The furniture:** kit props, pinned into the near field; the room's wall stops you. Everything with a name can be
+  used:
+  * Orrin's desk: his notes, a page at a time (lore he won't say aloud).
+  * Each bookcase is a school you can study, once a day each.
+  * The great book on the lectern teaches FROST, WARD, EMBER and LANTERN to those ready (Mysticism 15, 30, 45, 60).
+  * The cauldron brews honey draughts once a night (more with Alchemy); the herbs heal.
+  * The telescope marks a far place by night; the scrying glass shows where your lost glimmer lies, or your quest.
+  * The orrery and star chart teach Omens and Cartography; the chest leaves candle-money for guests.
+  * Pip the owl, and Orrin's bed at the top of the stair, which his quest sends you to.
+* **The floors:** the study (Orrin at his desk), the library (Wren, if she came home), the stillroom and the
+  observatory.
+
+
+
+0.4.0 adds the **parts kit** and the **lore engine**: every person is assembled, not drawn, and every person is
+somebody.
+
+## The parts kit (`src/kit.h`, `src/kit.cpp`, `src/paint.h`)
+
+* **Materials:** 48 indexed materials: five skins, seven hairs, sixteen dyes, leathers, straw, fur, metals, woods,
+  stone, glass, parchment, and five lights that glow.
+* **Slots:** 11 material slots per recipe (skin, hair, garment, over, trim, legs, hat, leather, metal, wood, glow). A
+  part paints a slot, never a colour.
+* **Parts:** 95 parts in 11 categories that layer in a fixed order.
+  * Back, legs, garment, over, belt, face, hair, hat, right hand, left hand, extra.
+  * Hair and hoods paint in two phases: behind the head and in front of it.
+* **Bodies and faces:**
+  * 7 builds (slight, average, stocky, tall, stout, elder, child) drive one pose: anchors for shoulders, hips, hem,
+    head, hands, belly and stoop; the action pose raises the right arm.
+  * Sex and age reshape the pose. Women have narrower shoulders, a waist, a finer head on a longer neck, a fitted laced
+    bodice, hair with sheen and a side-swept fringe.
+  * Faces are placed pixel by pixel: lashes, lips, warmth in the cheek; brows, the nose's shadow, a jaw; lines for the
+    old; scars, moles, freckles and earrings from the person's life.
+* **Recipes and wardrobes:** a recipe is a build, one part per category and one material per slot. Wardrobes dress a
+  person by role (13), temperament (8 traits that colour the dyes), sex, age and region.
+* **Named characters:** Orrin, Wren, Thistle, Maudlin, Tobias, Gallowmere and Ilsabet are recipes now, baked at boot.
+  The SD pack still overrides any frame.
+* **Props:** 26 kit-painted props: shelves with seeded spines, the desk with its candle, cauldron, alchemy bench, herb
+  rack, jars, telescope, orrery, crystal, stair, lectern, candelabra, brazier, star chart, plant, Orrin's owl, rack,
+  loom, anvil and more.
+* **Painting:**
+  * Figures are painted into a PSRAM cache on demand.
+  * People are asked for as they come into sight, and one is painted per frame, so a market never stalls a frame.
+* **The painter:** it learned *detail* materials (an eye doesn't break the form under it) and *soft* outlines (skin is
+  outlined in its own shadow).
+
+## The lore engine (`src/rpg_lore.cpp`)
+
+* **Regions:** 4 regions with their own names and colouring: the Vale, the North, the West shore and the East.
+  * Each has 20 women's names, 20 men's names and 16 family names.
+* **Who a person is:** every person has a sex, an age, an origin, years at their trade, a bond (a spouse, a loss,
+  children, a sweetheart, a sibling lost to the dream, an old parent) with that person's own name, a love, a fear, a
+  hope and a habit. All of it agrees: hunters don't fear wolves, the dream-washed want to know who they were, and a scar
+  has a story.
+* **New topics:**
+  * **ABOUT YOU:** their life, in their own voice.
+  * **NEIGHBOURS:** another person from the same place, and what they think of them (kin, a sweetheart, a grudge, a
+    debt, a mentor).
+* **Greetings:**
+  * They introduce themselves the first time.
+  * They notice the rain, the fog, the storm, the hour, the snow, the sea, the desert, the lantern-lands, the forest
+    and the hollow hills; the thing seen on the road near home; and what *you* did ("THEY SAY YOU QUIETED…").
+
+
+
+0.3.0 was pass 1 of the engine plan (`docs/ENGINES.md`): the world model as specified, and real progression, people
+and quest engines in place of the 0.2 errands.
+
+## The world model (corrected)
+
+* **No inking, no tides.** Places are a pure function of the world seed and the cell. The wilderness between them
+  regenerates from that seed every time you pass and is never stored; roads always link the same places across the same
+  country. Encounters are rolled fresh.
+* **Knowledge is what's saved.** Each known place is recorded as visited, a rumour, a quest place, cleared, looted, read
+  or prayed at. Rumours (from folk, from standing stones, from REVEAL) pre-mark the map as a ring of doubt drawn
+  off-centre so the place is somewhere inside it. Cartography mastery and Orrin's map case shrink the ring. Arriving
+  turns a rumour into a visit.
+* **A fall is roguelike.** You wake by the first hearth, near the tower, in a new world seed. Places you'd visited or
+  been sent to are carried and re-marked; the old world's rumours and radiant quests are dropped; your glimmer waits where
+  you fell, on the map and the compass. You keep your character and the authored threads.
+
+## The engines
+
+* **Progression (`rpg_progress.cpp`):**
+  * 7 attributes govern 17 use-based skills; masteries at 25/50/75/100 with perks wired into combat, stealth, angling,
+    alchemy, speech, mercantile, beastlore, omens and cartography.
+  * Health, stamina and magicka are derived from attributes and level. Swings cost stamina; magicka regenerates by
+    Willpower.
+  * Levelling by dream: after 10 rises, sleep, then choose 3 of the 7 attributes. Each attribute gains +1 to +5 by how
+    many governed rises it had (Oblivion's multipliers).
+  * 8 spells, readied as a CAST chip on foes or cast on yourself or the world from the journal.
+* **People (`rpg_people.cpp`):**
+  * Each person is generated from (place seed, slot), so they are the same every visit. They have a name, a role (13),
+    a faction, traits and a want.
+  * The changing part is saved per person: disposition, met, helped, wronged, dead, asked.
+  * 6 factions with rank ladders.
+  * Place hooks give each place a keeper, a lost thing, kin and a rival.
+* **Quests (`rpg_quest.cpp`):**
+  * One graph interpreter runs authored and radiant quests alike.
+    * Objectives: talk, visit, clear, search, kill, deliver, fish, bug, night-bug, witness, read, sketch, pet, level,
+      sleep in the tower.
+    * Choices gated by conditions: skill, attribute, purse, faction regard, flag, level, a speech check against that
+      person, and the quest's complication.
+    * Choices carry effects: pay, give, take, faction regard, a person's opinion, reveal a place, teach a spell,
+      practise a skill, spare or fight, lore, the underdream.
+  * The radiant generator turns a person's want into a quest. It finds a real place in this world for it, takes that
+    place's hook, and rolls a complication (the keeper pleads, a claimant, a curse, an ambush, haggling) plus a reward.
+  * Dialogue: greetings by temperament × disposition; WORK, RUMOURS and TRADE topics; up to 4 choices per node.
+  * Authored threads, rebuilt as graphs: The Cartographer's Sleep (11 nodes), The Knight Who Forgot, The Moth Choir,
+    The Hollow Court.
+* **UI:**
+  * The journal's pages: map, deeds, self, gear and folk.
+    * Map: known places, rumour rings, quest flags, your shade.
+    * Deeds: current steps and finished threads.
+    * Self: attributes, skills with progress and mastery pips.
+    * Gear: spells.
+    * Folk: faction standing and people met.
+  * The dream's attribute picker and a 2×2 dialogue grid.
+  * The compass points to quest givers and places, the tower at the start, rumours and your glimmer.
+  * Notes wait while the journal or a dream fills the view.
+
+## Fixed along the way
+
+* **Reboot reset the journey:** a save's seed was hashed a second time on boot, so the game restarted. It now restores
+  exactly (`universeInitRaw`), and the test reboots to prove it.
+* **`ramcheck` measured the wrong thing:** it compiled position-independent code, which counted const string tables as
+  RAM. It now compiles `-fno-pic` like the ESP32.
+
+## Verified here
+
+* Every source compiles for the host with `-Wall`. The rpg modules pass a syntax check against ESP32-shaped stubs; the
+  stub gaps that remain are in untouched engine files.
+* Static RAM: 69,422 bytes against the 82,000 budget.
+* `tools/host/roguetest`: all 72 gameplay checks pass (exactly CI's host step); proof frames are in
+  `tools/host/snaps/rogue_*.png`.
+* MantisPlanet's suite passes, except the same three fishing checks that fail identically on the original checkpoint.
+
+## Not verified here
+
+* **The ESP32 build itself:** this environment has no PlatformIO, so CI's run is the first real firmware build.
+* **On-device frame rate.**
+
+## Next (the plan)
+
+* **Pass 2: the parts kit and interiors.**
+  * Indexed parts with material slots and anchors, skins and recipes for characters, props, furniture and buildings.
+  * Migrate the cast onto the kit.
+  * Room graphs, with Orrin's tower enterable and furnished (study, library, alchemy bench, observatory) behind a
+    diegetic door transition.
+* **Pass 3:** items as base × material × quality × affixes, slots, loot tables, the full spell set in play.
+* **Pass 4:** a multi-room delve generator with bosses, and town interiors (the inn, the smith, houses).

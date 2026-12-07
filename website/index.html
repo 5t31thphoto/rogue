@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#16100c">
+<meta name="description" content="Rogue Mantis — a roguelike adventure RPG in a dreaming world, for the M5Stack Core2 by Basalt Softworks.">
+<title>Rogue Mantis — an adventure in a dreaming world</title>
+<link rel="icon" href="assets/favicon.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IM+Fell+English+SC&family=IM+Fell+English:ital@0;1&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.0.1/dist/web/install-button.js?module"></script>
+<style>
+:root {
+  --night: #16100c;
+  --leather: #3a2416;
+  --leather-2: #4c2f1c;
+  --parch: #e8d6aa;
+  --parch-2: #d9c391;
+  --ink: #38261a;
+  --ink-soft: #78583c;
+  --wax: #8f1e22;
+  --brass: #cea650;
+  --moth: #b69be8;
+  --line: rgba(206, 166, 80, 0.22);
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: radial-gradient(ellipse 90% 60% at 50% -10%, #3b2a1c 0%, transparent 60%), var(--night);
+  color: var(--parch);
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 1.05rem;
+  line-height: 1.65;
+  min-height: 100vh;
+}
+.wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px 72px; }
+.hero { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: center; min-height: 86vh; padding: 40px 0 24px; }
+h1 { font-family: "IM Fell English SC", serif; font-weight: 400; font-size: clamp(3rem, 8vw, 5rem); line-height: 0.95; letter-spacing: 0.01em; }
+h1 em { font-style: normal; color: var(--brass); text-shadow: 0 0 36px rgba(206,166,80,0.35); }
+.tag { margin-top: 0.8rem; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; color: var(--moth); }
+.lede { margin-top: 1rem; color: #cdb890; max-width: 38ch; font-family: "IM Fell English", serif; font-size: 1.22rem; line-height: 1.5; }
+.hero-art { border-radius: 6px; overflow: hidden; border: 6px solid var(--leather-2); outline: 1px solid var(--brass); box-shadow: 0 24px 60px rgba(0,0,0,0.6), 0 0 80px rgba(206,166,80,0.08); }
+.hero-art img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+
+/* the flash card: a page from the journal */
+.flash { margin-top: 1.6rem; padding: 1.2rem 1.3rem 1.1rem; max-width: 400px; color: var(--ink);
+  background: linear-gradient(180deg, var(--parch), var(--parch-2)); border-radius: 4px;
+  box-shadow: inset 0 0 28px rgba(90,60,20,0.35), 0 12px 30px rgba(0,0,0,0.5); border: 1px solid #b89a62; }
+.flash h2 { font-family: "IM Fell English SC", serif; font-weight: 400; font-size: 1.2rem; color: var(--wax); margin-bottom: 0.2rem; }
+.flash p { color: var(--ink-soft); font-size: 0.9rem; margin-bottom: 0.8rem; }
+esp-web-install-button { display: block; }
+esp-web-install-button button, a.bin-dl { font-family: "IM Fell English SC", serif; font-size: 1.1rem; width: 100%; display: block; text-align: center;
+  text-decoration: none; border-radius: 4px; padding: 0.55em 1em; cursor: pointer; box-sizing: border-box; }
+esp-web-install-button button { background: var(--wax); color: #f6e7c8; border: 1px solid #5c1214; box-shadow: inset 0 -3px 0 rgba(0,0,0,0.25); }
+esp-web-install-button button:hover { filter: brightness(1.12); }
+a.bin-dl { margin-top: 0.6rem; background: transparent; color: var(--ink); border: 1px solid var(--ink-soft); }
+a.bin-dl:hover { border-color: var(--wax); color: var(--wax); }
+.or { text-align: center; font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-soft); margin: 0.6rem 0 0; }
+.small { color: var(--ink-soft); font-size: 0.82rem; margin-top: 0.6rem; }
+.flash code { color: var(--wax); font-size: 0.8em; }
+
+section { margin: 4rem 0; }
+section h2 { font-family: "IM Fell English SC", serif; font-weight: 400; font-size: clamp(1.6rem, 3.2vw, 2.1rem); color: var(--brass); margin-bottom: 0.4rem; }
+section .intro { color: #cdb890; max-width: 62ch; margin-bottom: 1.4rem; font-family: "IM Fell English", serif; font-size: 1.15rem; }
+
+.panel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.cell { background: linear-gradient(180deg, var(--leather-2), var(--leather)); border: 1px solid var(--line); border-radius: 6px; padding: 0.85rem 1rem; }
+.cell b { display: block; font-family: "IM Fell English SC", serif; font-weight: 400; color: var(--brass); font-size: 1.05rem; margin-bottom: 0.1rem; }
+.cell span { color: #d6c39b; font-size: 0.9rem; }
+
+.gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.gallery figure { margin: 0; border-radius: 4px; overflow: hidden; border: 1px solid var(--line); background: #0e0a07; transition: transform .2s, border-color .2s; }
+.gallery figure:hover { transform: translateY(-2px); border-color: rgba(206,166,80,0.5); }
+.gallery img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+.gallery figcaption { padding: 0.5rem 0.75rem; font-size: 0.82rem; color: #bda77e; border-top: 1px solid var(--line); }
+.gallery figcaption b { color: var(--parch); font-weight: 600; }
+
+.cast { border-radius: 6px; overflow: hidden; border: 1px solid var(--line); background: #2a2f2b; }
+.cast img { display: block; width: 100%; image-rendering: pixelated; }
+.pillars { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.pillar { padding: 1rem 1.1rem; border-left: 3px solid var(--wax); background: rgba(232,214,170,0.05); border-radius: 0 6px 6px 0; }
+.pillar b { font-family: "IM Fell English SC", serif; font-weight: 400; font-size: 1.15rem; color: var(--parch); display: block; }
+.pillar span { color: #cdb890; font-size: 0.95rem; }
+
+.affiliate { margin-top: 1rem; max-width: 400px; }
+.affiliate a { display: inline-flex; align-items: center; gap: 10px; color: var(--brass); font-size: 0.85rem; font-weight: 600; text-decoration: none;
+  padding: 0.5rem 0.85rem; border: 1px solid var(--line); border-radius: 6px; }
+.affiliate a:hover { border-color: var(--brass); }
+
+footer { margin-top: 3.5rem; padding-top: 1.3rem; border-top: 1px solid var(--line); color: #a8936c; font-size: 0.9rem; }
+footer a { color: var(--brass); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+
+@media (max-width: 860px) {
+  .hero { grid-template-columns: 1fr; min-height: auto; gap: 24px; }
+  .hero-art { order: -1; max-width: 520px; margin: 0 auto; }
+  .panel, .gallery { grid-template-columns: repeat(2, 1fr); }
+  .pillars { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) { .panel, .gallery { grid-template-columns: 1fr; } .wrap { padding: 0 16px 56px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div>
+      <h1>Rogue <em>Mantis</em></h1>
+      <div class="tag">M5Stack Core2 · Basalt Softworks</div>
+      <p class="lede">A wanderer's adventure in a world that dreams itself as you walk. Follow rumours, take work from people who
+        remember you, grow by doing. Fall, wake in a new world, and walk back for your light.</p>
+
+      <div class="flash">
+        <h2>Flash to your Core2</h2>
+        <p>Chrome or Edge on a computer, and a USB data cable. A microSD card keeps your journey.</p>
+        <esp-web-install-button manifest="./firmware/manifest.json">
+          <button slot="activate">Install Rogue Mantis</button>
+          <span slot="unsupported" class="small">The web installer needs Chrome or Edge on a desktop with Web Serial.</span>
+        </esp-web-install-button>
+        <p class="or">or</p>
+        <a class="bin-dl" href="./firmware/firmware-merged.bin" download="rogue-mantis-firmware-merged.bin">Download merged .bin</a>
+        <p class="small">Full-flash image. Manual: <code>esptool.py --chip esp32 write_flash 0x0 firmware-merged.bin</code></p>
+      </div>
+
+      <div class="affiliate">
+        <a href="https://www.amazon.com/dp/B0H79XYB8R/?tag=5t31th-20" target="_blank" rel="sponsored noopener">Get the Core2 hardware ↗</a>
+      </div>
+    </div>
+    <div class="hero-art">
+      <img src="assets/hero.png" alt="Orrin Vael speaks from beside his tower" width="960" height="720">
+    </div>
+  </header>
+
+  <section>
+    <h2>The world remembers what you reach</h2>
+    <p class="intro">The land between places is a dream: forests, lakes, weather and wildlife drift and re-form as you walk.
+      The places themselves (hearths, villages, towns, farms, shrines, standing stones, ruins, lairs, mines, dungeons and caves)
+      are seeded across the world, and roads join them. The wild between is never stored: it regenerates from the seed each time
+      you pass. What you keep is what you know. Fall, and you wake by the tower in a new world with only your map.</p>
+    <div class="pillars">
+      <div class="pillar"><b>Rumours mark the map</b><span>Folk tell of places, stones name them, quests send you to them. A rumour goes on your journal's map as a ring of doubt; walk there and it comes true, inked firm. Every place you've been follows you into the next world.</span></div>
+      <div class="pillar"><b>You become what you do</b><span>Seven attributes and seventeen skills that rise by use, with masteries and perks at 25, 50, 75 and 100. Sleep when you're ready and choose three attributes to grow, weighted by what your life has been. Spells learnt from people and quests.</span></div>
+      <div class="pillar"><b>Tap, then choose a verb</b><span>Tap a person, a foe or a place: brackets, a name, how it fares, and what it offers. GREET, TRADE, ATTACK, REST, PRAY, READ, SEARCH, ENTER. Fights run themselves with whatever is in your hand.</span></div>
+      <div class="pillar"><b>Fall, and walk back for your light</b><span>Drop and your glimmer stays where you fell; you wake by your last fire, in a world that has dreamt on without you. Walk back for it before you fall again.</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Controls</h2>
+    <p class="intro">No HUD. A journal in your pack, a brass compass you check when you stop, wounds at the edge of sight.</p>
+    <div class="panel">
+      <div class="cell"><b>Tip forward</b><span>walk; further is faster. Hold it level to stand.</span></div>
+      <div class="cell"><b>Turn</b><span>look around: the screen is a window, the world stays put.</span></div>
+      <div class="cell"><b>Tap</b><span>target a person, foe or place, then tap a verb. Tap water to cast.</span></div>
+      <div class="cell"><b>Button C</b><span>the journal: map, deeds, self, gear, folk.</span></div>
+      <div class="cell"><b>Button B</b><span>tap: the bug jar. Hold: your lantern.</span></div>
+      <div class="cell"><b>Button A</b><span>sketch the scene (a screenshot to the card).</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>From the road</h2>
+    <p class="intro">Frames rendered by the firmware itself.</p>
+    <div class="gallery">
+      <figure><img src="assets/shot-tower.png" alt="Orrin's tower" width="320" height="240"><figcaption><b>Orrin's tower</b> · north-east of the first hearth</figcaption></figure>
+      <figure><img src="assets/shot-dialogue.png" alt="Dialogue scroll" width="320" height="240"><figcaption><b>A conversation</b> · answers pressed in wax</figcaption></figure>
+      <figure><img src="assets/shot-journal.png" alt="Your sheet" width="320" height="240"><figcaption><b>Your journal</b> · the map you drew by walking</figcaption></figure>
+      <figure><img src="assets/shot-village.png" alt="A village" width="320" height="240"><figcaption><b>A village</b> · folk, and their troubles</figcaption></figure>
+      <figure><img src="assets/shot-folk.png" alt="A villager" width="320" height="240"><figcaption><b>A villager</b> · a person, remembered: ask for work, rumours, trade</figcaption></figure>
+      <figure><img src="assets/shot-combat.png" alt="A hollow" width="320" height="240"><figcaption><b>A hollow</b> · out of the dark</figcaption></figure>
+      <figure><img src="assets/shot-dream.png" alt="The dream" width="320" height="240"><figcaption><b>Sleep</b> · choose what you wake with</figcaption></figure>
+      <figure><img src="assets/shot-cave.png" alt="A cave mouth" width="320" height="240"><figcaption><b>A cave</b> · walk in; no loading screen</figcaption></figure>
+      <figure><img src="assets/shot-underground.png" alt="Underground" width="320" height="240"><figcaption><b>Underground</b> · by lantern light</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>The cast</h2>
+    <p class="intro">Every figure is painted by the device at boot, in the manner of the wizard sheet, no sprite sheets in flash.
+      Drop an art pack on the card at <code>/rogue/art/actors.rma</code> to replace any of them.</p>
+    <div class="cast"><img src="assets/cast.png" alt="The painted cast"></div>
+  </section>
+
+  <footer>
+    Rogue Mantis joins
+    <a href="https://5t31thphoto.github.io/mantisplanet-/">Planet</a>,
+    <a href="https://5t31thphoto.github.io/mantisrally/">Rally</a>,
+    <a href="https://5t31thphoto.github.io/seadiver/">Seadiver</a> and Air.
+    Built for M5Stack Core2 · Basalt Softworks.
+  </footer>
+</div>
+</body>
+</html>

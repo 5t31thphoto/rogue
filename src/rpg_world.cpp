@@ -1,0 +1,468 @@
+// Rogue Mantis: places, and what you know of them.
+//
+// The plane is cut into CELL-sized squares centred on the origin. Whether a square holds a place, what kind, where and
+// what it's called is a pure function of the world seed and the cell: the same world always has the same places, and
+// the land between them is MantisPlanet's panorama, regenerated from the same seed as you pass and never stored.
+//
+// What you *know* is saved: places you've visited, places you've heard of (a rumour: a rough mark with an uncertainty
+// that arriving confirms), places a quest sent you to. When you fall, the world is reseeded around you, and the places
+// you knew are carried into the new world where they were: the new world is generated around them.
+#include "rpg_int.h"
+#include "universe.h"
+#include "field.h"
+#include "haptics.h"
+#include "audio.h"
+#include <math.h>
+#include <stdio.h>
+
+namespace mantis {
+namespace rpg {
+
+const SiteDef SITE_DEFS[ST_N] = {
+    {"", ""}, {"HEARTH", "A FIRE TO SLEEP BY"}, {"VILLAGE", "FOLK AND THEIR TROUBLES"}, {"TOWN", "WALLS, A MARKET, AN INN"},
+    {"FARM", "FIELDS AND A FARMHOUSE"}, {"SHRINE", "A PLACE TO PRAY"}, {"RUIN", "OLD WALLS, NEW THIEVES"},
+    {"STONE", "CARVINGS THAT REMEMBER"}, {"LAIR", "SOMETHING SLEEPS HERE"}, {"TOWER", "ORRIN VAEL'S TOWER"},
+    {"MINE", "A SHAFT INTO THE HILL"}, {"DUNGEON", "STAIRS DOWN INTO THE DARK"}, {"CAVE", "A MOUTH IN THE ROCK"}};
+
+
+float distTo(float x, float y) { float dx = x - L->s.px, dy = y - L->s.py; return sqrtf(dx * dx + dy * dy); }
+static inline int16_t cellOf(float v) { return (int16_t)floorf((v + CELL * 0.5f) / CELL); }
+
+void siteName(uint8_t kind, uint32_t seed, char* out, int n) {
+    static const char PRE[24][9] = {"ASH", "BRACKEN", "CINDER", "DUSK", "ELDER", "FERN", "GLOAM", "HOLLOW", "IVY", "LARK",
+                                        "MOTH", "NETTLE", "OWL", "RUSH", "SLOE", "THISTLE", "WREN", "YEW", "MERE", "BRAM",
+                                        "HEATHER", "CROW", "WILLOW", "SORROW"};
+    static const char HAM[6][6] = {"STEAD", "WICK", "FORD", "HAM", "BY", "COTE"};
+    static const char SUF[ST_N][3][13] = {
+        {"", "", ""}, {" HEARTH", " CAMP", " FIRE"}, {"", "", ""}, {"", "", ""}, {" FARM", " CROFT", " FIELDS"},
+        {" SHRINE", " CHAPEL", " BELL"}, {" KEEP", " BARROW", " WALLS"}, {" STONE", " STONES", " CIRCLE"},
+        {" DEN", " HOLLOW", " DARK"}, {" TOWER", " TOWER", " TOWER"}, {" MINE", " DIGGINGS", " DELF"},
+        {" UNDERCROFT", " DEEPS", " VAULT"}, {" CAVE", " GROTTO", " HOLE"}};
+    static const char TOWN[4][8] = {"BRIDGE", "MARKET", "MINSTER", "BURY"};
+    const char* p = PRE[hash32(seed) % 24u];
+    if (kind == ST_VILLAGE) snprintf(out, n, "%s%s", p, HAM[hash32(seed ^ 0x55u) % 6u]);
+    else if (kind == ST_TOWN) snprintf(out, n, "%s %s", p, TOWN[hash32(seed ^ 0x77u) % 4u]);
+    else snprintf(out, n, "%s%s", p, SUF[kind < ST_N ? kind : 0][hash32(seed ^ 0xAAu) % 3u]);
+}
+
+
+// ------------------------------------------------------------------------------------------------ the seeded places
+Site siteAtCell(int16_t cx, int16_t cy, bool* exists) {
+    Site st;
+    memset(&st, 0, sizeof st);
+    st.cx = cx; st.cy = cy; st.known = -1;
+    *exists = false;
+    const uint32_t seed = L->s.seed;
+    if (cx == 0 && cy == 0) {                                // where you wake: a fire, in every world
+        st.kind = ST_HEARTH; st.x = HEARTH0_X; st.y = HEARTH0_Y; st.seed = hash32(seed ^ 0xF1A5u);
+        snprintf(st.name, sizeof st.name, "THE FIRST HEARTH");
+        *exists = true; return st;
+    }
+    if (cx == cellOf(TOWER_X) && cy == cellOf(TOWER_Y)) {    // and Orrin's tower, north-east of it
+        st.kind = ST_TOWER; st.x = TOWER_X; st.y = TOWER_Y; st.seed = 0xA71C0u;
+        snprintf(st.name, sizeof st.name, "ORRIN'S TOWER");
+        *exists = true; return st;
+    }
+    uint32_t h = h32(seed ^ 0x51AEu, (uint32_t)(cx * 73856093) ^ (uint32_t)(cy * 19349663));
+    int ring = abs(cx) > abs(cy) ? abs(cx) : abs(cy);
+    float chance = ring <= 1 ? 0.8f : 0.6f;
+    if (frand01(h) > chance) return st;
+    float d = (float)ring;
+    float w[ST_N];
+    for (int i = 0; i < ST_N; i++) w[i] = 0.f;
+    w[ST_HEARTH] = 0.15f; w[ST_VILLAGE] = 0.14f; w[ST_TOWN] = ring >= 2 ? 0.06f : 0.f; w[ST_FARM] = 0.11f;
+    w[ST_SHRINE] = 0.08f; w[ST_RUIN] = 0.07f + 0.01f * d; w[ST_STONE] = 0.08f;
+    w[ST_LAIR] = ring <= 1 ? 0.02f : 0.04f + 0.015f * d; w[ST_MINE] = 0.06f; w[ST_DUNGEON] = ring <= 1 ? 0.f : 0.03f + 0.01f * d; w[ST_CAVE] = 0.06f;
+    if (sflag(L->s, SF_DEEP_DREAM)) { w[ST_LAIR] *= 1.6f; w[ST_SHRINE] *= 1.4f; w[ST_CAVE] *= 1.5f; w[ST_DUNGEON] *= 1.5f; }
+    if (sflag(L->s, SF_WAKE_DREAM)) { w[ST_VILLAGE] *= 1.5f; w[ST_TOWN] *= 1.6f; w[ST_FARM] *= 1.4f; w[ST_HEARTH] *= 1.3f; }
+    float tot = 0.f;
+    for (int i = 0; i < ST_N; i++) tot += w[i];
+    float r = frand01(h ^ 0x1u) * tot;
+    uint8_t k = ST_HEARTH;
+    for (int i = 1; i < ST_N; i++) { if (r < w[i]) { k = (uint8_t)i; break; } r -= w[i]; }
+    st.kind = k;
+    st.x = cx * CELL + (frand01(h ^ 0x2u) - 0.5f) * CELL * 0.62f;
+    st.y = cy * CELL + (frand01(h ^ 0x3u) - 0.5f) * CELL * 0.62f;
+    st.seed = hash32(h ^ 0x4u);
+    siteName(k, st.seed, st.name, sizeof st.name);
+    *exists = true;
+    return st;
+}
+
+// ------------------------------------------------------------------------------------------------ knowledge
+Site siteFromKnown(int i) {
+    const Known& k = L->s.known[i];
+    Site st;
+    memset(&st, 0, sizeof st);
+    st.kind = k.kind; st.flags = k.flags; st.known = (int8_t)i;
+    st.x = k.x; st.y = k.y; st.seed = k.seed;
+    st.cx = cellOf(st.x); st.cy = cellOf(st.y);
+    if (k.kind == ST_TOWER) snprintf(st.name, sizeof st.name, "ORRIN'S TOWER");
+    else if (fabsf(st.x - HEARTH0_X) < 0.5f && fabsf(st.y - HEARTH0_Y) < 0.5f) snprintf(st.name, sizeof st.name, "THE FIRST HEARTH");
+    else siteName(k.kind, k.seed, st.name, sizeof st.name);
+    return st;
+}
+int knownAt(float x, float y, float r) {
+    for (int i = 0; i < L->s.nKnown; i++) {
+        float dx = L->s.known[i].x - x, dy = L->s.known[i].y - y;
+        if (dx * dx + dy * dy < r * r) return i;
+    }
+    return -1;
+}
+// remember a place (or add to what you know of it); errM > 0 is a rumour's uncertainty
+int knowPlace(const Site& st, uint8_t flags, float errM) {
+    Save& s = L->s;
+    int i = knownAt(st.x, st.y, 2.f);
+    if (i < 0) {
+        if (s.nKnown >= MAX_KNOWN) {                       // forget the oldest rumour that came to nothing
+            int drop = -1;
+            for (int k = 0; k < s.nKnown; k++) if (s.known[k].flags == KN_RUMOUR) { drop = k; break; }
+            if (drop < 0) return -1;
+            for (int k = drop; k + 1 < s.nKnown; k++) s.known[k] = s.known[k + 1];
+            s.nKnown--;
+        }
+        i = s.nKnown++;
+        Known& k = s.known[i];
+        k.x = (int16_t)st.x; k.y = (int16_t)st.y; k.kind = st.kind; k.flags = 0; k.seed = st.seed; k.pad = 0;
+        k.err = (uint8_t)fminf(250.f, errM * 0.5f);
+        L->nearDirty = true;
+    }
+    Known& k = s.known[i];
+    if (flags & KN_VISITED) { k.err = 0; k.flags &= (uint8_t)~KN_RUMOUR; }
+    k.flags |= flags;
+    if ((k.flags & KN_VISITED)) k.flags &= (uint8_t)~KN_RUMOUR;
+    dirty();
+    return i;
+}
+
+void rumourCentre(const Known& k, float& x, float& y) {
+    x = k.x; y = k.y;
+    if (!(k.flags & KN_RUMOUR) || (k.flags & KN_VISITED) || !k.err) return;
+    float a = frand01(k.seed ^ 0xC17Cu) * kTau, r = k.err * 2.f * (0.25f + 0.6f * frand01(k.seed ^ 0x51Du));
+    x += cosf(a) * r; y += sinf(a) * r;
+}
+
+// a rumour: the nearest place of a kind you don't know yet, marked roughly where it is
+bool rumourOfKind(uint8_t kind, float maxD, uint32_t salt, char* out, int n) {
+    int16_t pcx = cellOf(L->s.px), pcy = cellOf(L->s.py);
+    int R = (int)(maxD / CELL) + 1;
+    float best = maxD; Site pick; bool got = false;
+    for (int dy = -R; dy <= R; dy++)
+        for (int dx = -R; dx <= R; dx++) {
+            bool ex; Site st = siteAtCell((int16_t)(pcx + dx), (int16_t)(pcy + dy), &ex);
+            if (!ex || (kind != ST_NONE && st.kind != kind) || knownAt(st.x, st.y, 4.f) >= 0) continue;
+            float d = distTo(st.x, st.y);
+            if (d < best && d > 25.f) { best = d; pick = st; got = true; }
+        }
+    if (!got) return false;
+    int m = mastery(SK_CARTOGRAPHY);
+    float err = m >= 3 ? 0.f : (55.f + frand01(salt) * 35.f) * (m >= 1 ? 0.7f : 1.f) * (L->s.equipC == IT_MAPCASE ? 0.6f : 1.f);
+    knowPlace(pick, KN_RUMOUR, err);
+    practice(SK_CARTOGRAPHY, 1.5f);
+    if (out) snprintf(out, n, "%s", pick.name);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ the near places
+void worldRefreshNear(bool force) {
+    Save& s = L->s;
+    int16_t pcx = cellOf(s.px), pcy = cellOf(s.py);
+    if (!force && !L->nearDirty && pcx == L->nearCx && pcy == L->nearCy) return;
+    float ax[MAX_ACTORS], ay[MAX_ACTORS];                   // keep actors attached to their places across the rebuild
+    for (int i = 0; i < MAX_ACTORS; i++) {
+        Actor& a = L->actors[i];
+        ax[i] = ay[i] = 1e9f;
+        if (a.on && a.site >= 0 && a.site < L->nNear) { ax[i] = L->near[a.site].x; ay[i] = L->near[a.site].y; }
+    }
+    L->nearCx = pcx; L->nearCy = pcy; L->nearDirty = false;
+    int n = 0;
+    if (L->inside) n = interiorSites(L->near);
+    else if (L->under) n = delveSites(L->near);
+    else {
+        // what you know comes first: in a new world, the places you knew are where you left them
+        for (int i = 0; i < s.nKnown && n < MAX_NEAR; i++) {
+            const Known& k = s.known[i];
+            if (fabsf(k.x - s.px) > CELL * (NEAR_R + 0.5f) || fabsf(k.y - s.py) > CELL * (NEAR_R + 0.5f)) continue;
+            L->near[n++] = siteFromKnown(i);
+        }
+        for (int dy = -NEAR_R; dy <= NEAR_R; dy++)
+            for (int dx = -NEAR_R; dx <= NEAR_R && n < MAX_NEAR; dx++) {
+                bool ex;
+                Site st = siteAtCell((int16_t)(pcx + dx), (int16_t)(pcy + dy), &ex);
+                if (!ex) continue;
+                bool dup = false;                         // a known place in (or beside) this spot takes it
+                for (int k = 0; k < n && !dup; k++) if (fabsf(L->near[k].x - st.x) < 34.f && fabsf(L->near[k].y - st.y) < 34.f) dup = true;
+                if (dup) continue;
+                L->near[n++] = st;
+            }
+    }
+    L->nNear = n;
+    for (int i = 0; i < MAX_ACTORS; i++) {
+        Actor& a = L->actors[i];
+        if (!a.on || a.site < 0) continue;
+        a.site = -1;
+        for (int k = 0; k < n; k++) if (fabsf(L->near[k].x - ax[i]) < 0.5f && fabsf(L->near[k].y - ay[i]) < 0.5f) { a.site = (int8_t)k; break; }
+        if (a.site < 0 && !kindOf(a).foe) despawnActor(i);
+    }
+    if (L->target >= 100 && L->target < 200) L->target = -1;
+}
+
+void setSiteFlags(int i, uint8_t f) {
+    Site& st = L->near[i];
+    st.flags |= f;
+    if (st.known == -2) { if (f & (KN_CLEARED | KN_LOOTED)) delveMark(f & (KN_CLEARED | KN_LOOTED)); return; }   // underground
+    int k = knowPlace(st, f, 0.f);
+    st.known = (int8_t)k;
+}
+
+void siteVisit(int i) {
+    Site& st = L->near[i];
+    if (st.flags & KN_VISITED) return;
+    bool wasRumour = (st.flags & KN_RUMOUR) != 0;
+    setSiteFlags(i, KN_VISITED);
+    practice(SK_CARTOGRAPHY, wasRumour ? 7.f : 5.f);
+    note(wasRumour ? "THE RUMOUR WAS TRUE: %s" : "YOU FIND %s", st.name);
+    hx::swell();
+    questEvent(O_VISIT, 1, st.x, st.y, st.seed);
+    rpgSave();
+}
+
+int nearestSiteOfKind(uint8_t kind, float maxD, bool undone) {
+    int best = -1; float bd = maxD;
+    for (int i = 0; i < L->nNear; i++) {
+        if (L->near[i].kind != kind || (undone && (L->near[i].flags & KN_CLEARED))) continue;
+        float d = distTo(L->near[i].x, L->near[i].y);
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+// a place for a story: the nearest of a kind within a ring (from the seed: it is really there)
+bool findSite(uint8_t kind, float minD, float maxD, uint32_t salt, Site& out) {
+    int16_t pcx = cellOf(L->s.px), pcy = cellOf(L->s.py);
+    int R = (int)(maxD / CELL) + 1;
+    float best = 1e9f; bool got = false;
+    for (int dy = -R; dy <= R; dy++)
+        for (int dx = -R; dx <= R; dx++) {
+            bool ex; Site st = siteAtCell((int16_t)(pcx + dx), (int16_t)(pcy + dy), &ex);
+            int k = ex ? knownAt(st.x, st.y, 34.f) : -1;
+            if (k >= 0) st = siteFromKnown(k);
+            if (!ex || st.kind != kind) continue;
+            if (st.flags & KN_CLEARED) continue;
+            float d = distTo(st.x, st.y);
+            if (d < minD || d > maxD) continue;
+            float score = d + frand01(salt ^ st.seed) * 60.f;    // not always the very nearest
+            if (score < best) { best = score; out = st; got = true; }
+        }
+    return got;
+}
+
+// a fall: a new world, generated around the places you knew; you wake at the first hearth, by the tower
+void worldReseed() {
+    L->s.seenSp[0] = L->s.seenSp[1] = 0;                // a new world, new animals
+    Save& s = L->s;
+    uint32_t ns = hash32(s.seed ^ 0x5EEDu ^ (s.worlds * 2654435761u)) | 1u;
+    // rumours were of the old world: only what you'd been to (or were sent to) comes with you
+    int n = 0;
+    for (int i = 0; i < s.nKnown; i++) if (s.known[i].flags & (KN_VISITED | KN_QUEST)) s.known[n++] = s.known[i];
+    s.nKnown = (uint8_t)n;
+    s.seed = ns;
+    s.worlds++;
+    s.px = HEARTH0_X + 2.5f; s.py = HEARTH0_Y + 2.5f;
+    L->newSeed = ns; L->reseed = true;
+    L->teleport = true; L->tpYaw = -0.78f;                  // facing the tower
+    L->nearDirty = true;
+    questsOnFall();
+}
+
+static void pinSite(int& slot, const Site& st) {
+    float rx = st.x - L->s.px, ry = st.y - L->s.py;
+    float o = frand01(st.seed) * kTau;
+    float co = cosf(o), so = sinf(o);
+    auto at = [&](float ox, float oy, uint8_t type, uint8_t var, float a, float b, float r, bool solid) {
+        if (slot >= PIN_N) return;
+        uint32_t sd = st.seed ^ (uint32_t)(slot * 977);
+        fieldPin(slot, rx + ox * co - oy * so, ry + ox * so + oy * co, type, var, a, b, r, sd, solid);
+        slot++;
+    };
+    switch (st.kind) {
+        case ST_HEARTH:
+            at(0.f, 0.f, OBJ_CAMPFIRE, 0, 0.8f, 0.f, 0.55f, true);
+            at(1.9f, 0.9f, OBJ_LOG, 0, 2.6f, 0.6f, 0.6f, true);
+            break;
+        case ST_VILLAGE:
+            at(0.f, 0.f, OBJ_HUT, 0, 2.3f, 3.4f, 2.1f, true);
+            at(8.f, 3.f, OBJ_HUT, 1, 2.6f, 3.0f, 2.3f, true);
+            at(-6.5f, 4.5f, OBJ_HUT, 0, 2.0f, 3.1f, 1.9f, true);
+            at(2.5f, 6.5f, OBJ_WELL, 0, 0.8f, 0.f, 0.8f, true);
+            at(4.f, -3.f, OBJ_LANTERN, 0, 1.5f, 0.f, 0.35f, true);
+            break;
+        case ST_TOWN:
+            at(0.f, 0.f, OBJ_HUT, 2, 3.0f, 5.2f, 2.8f, true);           // the inn
+            at(8.5f, -1.f, OBJ_HUT, 2, 2.6f, 4.8f, 2.4f, true);
+            at(-8.5f, 1.f, OBJ_HUT, 2, 2.6f, 4.6f, 2.4f, true);
+            at(4.f, 9.f, OBJ_HUT, 0, 2.2f, 3.4f, 2.0f, true);
+            at(-5.f, 10.f, OBJ_HUT, 1, 2.8f, 3.2f, 2.5f, true);
+            at(0.f, 5.f, OBJ_WELL, 0, 0.8f, 0.f, 0.8f, true);
+            at(-3.f, -3.5f, OBJ_LANTERN, 0, 1.7f, 0.f, 0.35f, true);
+            at(3.5f, -3.5f, OBJ_LANTERN, 0, 1.7f, 0.f, 0.35f, true);
+            at(14.f, 4.f, OBJ_FENCE, 0, 3.5f, 0.f, 0.f, false);
+            at(-14.f, 5.f, OBJ_FENCE, 0, 3.5f, 0.f, 0.f, false);
+            break;
+        case ST_FARM:
+            at(0.f, 0.f, OBJ_HUT, 0, 2.2f, 3.2f, 2.0f, true);           // the farmhouse
+            at(7.f, -2.f, OBJ_HUT, 3, 3.0f, 3.8f, 2.7f, true);          // the barn
+            at(2.f, 8.f, OBJ_CROPS, 0, 4.5f, 0.f, 0.f, false);
+            at(2.f, 11.f, OBJ_CROPS, 1, 4.5f, 0.f, 0.f, false);
+            at(2.f, 14.f, OBJ_CROPS, 0, 4.5f, 0.f, 0.f, false);
+            at(-4.f, 11.f, OBJ_FENCE, 0, 3.f, 0.f, 0.f, false);
+            at(8.f, 11.f, OBJ_FENCE, 0, 3.f, 0.f, 0.f, false);
+            break;
+        case ST_SHRINE:
+            at(0.f, 0.f, OBJ_TORII, 0, 4.2f, 3.4f, 0.f, false);
+            at(-2.6f, 2.f, OBJ_LANTERN, 0, 1.4f, 0.f, 0.35f, true);
+            at(2.6f, 2.f, OBJ_LANTERN, 0, 1.4f, 0.f, 0.35f, true);
+            break;
+        case ST_RUIN:
+            at(0.f, 0.f, OBJ_OUTCROP, 2, 3.0f, 4.6f, 2.4f, true);
+            at(6.f, 2.5f, OBJ_OUTCROP, 2, 1.8f, 2.8f, 1.5f, true);
+            break;
+        case ST_STONE:
+            for (int k = 0; k < 3; k++) at(cosf(k * 2.094f) * 3.2f, sinf(k * 2.094f) * 3.2f, OBJ_MENHIR, (uint8_t)k, 0.55f, 2.6f + k * 0.4f, 0.5f, true);
+            break;
+        case ST_LAIR:
+            at(0.f, 0.f, OBJ_OUTCROP, 16, 4.0f, 5.0f, 0.f, false);
+            at(4.6f, 1.2f, OBJ_BOULDER, 0, 0.9f, 0.f, 0.8f, true);
+            at(-4.2f, 0.8f, OBJ_BOULDER, 0, 0.7f, 0.f, 0.6f, true);
+            break;
+        case ST_TOWER:                                                 // Orrin's tower: a lantern by the door, stones about
+            at(0.f, 0.f, OBJ_TOWER, 0, 2.6f, 22.f, 2.7f, true);
+            at(3.8f, -2.2f, OBJ_LANTERN, 0, 1.5f, 0.f, 0.35f, true);
+            at(-4.6f, 1.8f, OBJ_BOULDER, 0, 0.7f, 0.f, 0.6f, true);
+            break;
+        case ST_MINE:                                                  // a timbered adit into a rock face, spoil heaps
+            at(0.f, 1.2f, OBJ_OUTCROP, 0, 4.5f, 5.5f, 3.6f, true);
+            at(0.f, -2.6f, OBJ_ADIT, 0, 0.9f, 2.0f, 0.f, false);
+            at(4.f, -3.f, OBJ_BOULDER, 0, 0.6f, 0.f, 0.5f, true);
+            at(5.f, -1.5f, OBJ_BOULDER, 0, 0.45f, 0.f, 0.4f, true);
+            at(-3.5f, -3.5f, OBJ_LANTERN, 0, 1.3f, 0.f, 0.35f, true);
+            break;
+        case ST_DUNGEON:                                               // a broken keep with a stair going down
+            at(-4.f, 1.f, OBJ_OUTCROP, 2, 2.4f, 4.0f, 2.0f, true);
+            at(4.f, 1.f, OBJ_OUTCROP, 2, 2.4f, 3.6f, 2.0f, true);
+            at(0.f, 0.f, OBJ_CAVE, 1, 1.2f, 1.4f, 0.f, false);
+            break;
+        case ST_CAVE:
+            at(0.f, 0.f, OBJ_CAVE, 0, 1.6f, 2.4f, 0.f, false);
+            at(3.6f, 0.6f, OBJ_BOULDER, 0, 0.8f, 0.f, 0.7f, true);
+            at(-3.4f, 0.4f, OBJ_BOULDER, 0, 0.6f, 0.f, 0.5f, true);
+            break;
+        default: break;
+    }
+}
+
+void worldPins() {
+    int order[MAX_NEAR];
+    float dd[MAX_NEAR];
+    int m = 0;
+    for (int i = 0; i < L->nNear; i++) {
+        float d = distTo(L->near[i].x, L->near[i].y);
+        if (d > FIELD_R + 6.f && !(L->near[i].kind == ST_TOWER && d < 400.f)) continue;   // the tower is a landmark: seen from afar
+        int j = m++;
+        while (j > 0 && dd[j - 1] > d) { order[j] = order[j - 1]; dd[j] = dd[j - 1]; j--; }
+        order[j] = i; dd[j] = d;
+    }
+    int slot = 0;
+    for (int k = 0; k < m && slot < PIN_N; k++) pinSite(slot, L->near[order[k]]);
+    for (; slot < PIN_N; slot++) fieldUnpin(slot);
+}
+
+void worldTick(float dt) {
+    (void)dt;
+    worldRefreshNear(false);
+    if (L->inside) return;                                             // the room pins its own (interiorTick)
+    if (L->under) { worldPins(); return; }
+    for (int i = 0; i < L->nNear; i++) {
+        const Site& st = L->near[i];
+        float r = st.kind == ST_TOWER || st.kind == ST_TOWN ? 20.f : isSettlement(st.kind) ? 16.f : 12.f;
+        if (!(st.flags & KN_VISITED) && distTo(st.x, st.y) < r) siteVisit(i);
+    }
+    worldPins();
+    Save& s = L->s;
+    if (s.shadeGlimmer && distTo(s.shadeX, s.shadeY) < 2.2f) {
+        gainGlimmer((int)s.shadeGlimmer, "RECLAIMED");
+        s.shadeGlimmer = 0;
+        hx::swell();
+        rpgSave();
+    }
+}
+
+}   // namespace rpg
+
+using namespace rpg;
+
+int rpgRoadsNear(float* abxy, int maxRoads, float& px, float& py, float* halfW) {
+    if (!L || L->inside) return 0;
+    px = L->s.px; py = L->s.py;
+    struct Cand { float ax, ay, bx, by, hw, d; };
+    Cand c[24];
+    int nc = 0;
+    auto consider = [&](float ax, float ay, float bx, float by, float hw) {
+        if (nc >= 24) return;
+        float vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
+        float t = l2 > 1e-3f ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0.f;
+        t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        float qx = ax + vx * t - px, qy = ay + vy * t - py, d = sqrtf(qx * qx + qy * qy);
+        if (d > 56.f) return;
+        for (int i = 0; i < nc; i++)                                    // the same road found from both ends
+            if ((fabsf(c[i].ax - bx) < 0.5f && fabsf(c[i].ay - by) < 0.5f && fabsf(c[i].bx - ax) < 0.5f && fabsf(c[i].by - ay) < 0.5f) ||
+                (fabsf(c[i].ax - ax) < 0.5f && fabsf(c[i].ay - ay) < 0.5f && fabsf(c[i].bx - bx) < 0.5f && fabsf(c[i].by - by) < 0.5f)) return;
+        c[nc++] = {ax, ay, bx, by, hw, d};
+    };
+    if (L->under) {                                                     // underground: the one way through
+        consider(L->delveX, L->delveY, L->delveX + cosf(L->delveYaw) * 150.f, L->delveY + sinf(L->delveYaw) * 150.f, 1.3f);
+    } else {
+        consider(HEARTH0_X, HEARTH0_Y, TOWER_X - 3.4f, TOWER_Y + 3.4f, 1.0f);   // the old road, to the tower's door step
+        for (int i = 0; i < L->nNear; i++) {
+            const Site& a = L->near[i];
+            bool settle = isSettlement(a.kind) || a.kind == ST_HEARTH || a.kind == ST_TOWER;
+            int want = a.kind == ST_TOWN ? 2 : 1;
+            for (int k = 0; k < want; k++) {
+                int best = -1; float bd = 1e9f;
+                for (int j = 0; j < L->nNear; j++) {
+                    if (j == i) continue;
+                    const Site& b = L->near[j];
+                    bool bs = isSettlement(b.kind) || b.kind == ST_HEARTH || b.kind == ST_TOWER;
+                    if (!bs) continue;
+                    if (!settle && b.kind == ST_HEARTH) continue;           // a shrine's path leads to folk, not a campfire
+                    float dx = b.x - a.x, dy = b.y - a.y, dd = dx * dx + dy * dy;
+                    if (k == 1 && j == best) continue;
+                    if (dd < bd && dd < 280.f * 280.f) {
+                        bool taken = false;
+                        if (k == 1) for (int q = 0; q < nc; q++) if (fabsf(c[q].bx - b.x) < 0.5f && fabsf(c[q].by - b.y) < 0.5f && fabsf(c[q].ax - a.x) < 0.5f) taken = true;
+                        if (!taken) { bd = dd; best = j; }
+                    }
+                }
+                if (best < 0) break;
+                const Site& b = L->near[best];
+                float hw = 0.75f;
+                if (settle) hw = (a.kind == ST_TOWN || b.kind == ST_TOWN) ? 1.7f : (a.kind == ST_VILLAGE || b.kind == ST_VILLAGE) ? 1.3f : 1.0f;
+                consider(a.x, a.y, b.x, b.y, hw);
+                if (k == 0 && want == 2) { /* second neighbour next */ }
+            }
+        }
+    }
+    // the nearest few
+    for (int i = 0; i < nc; i++) for (int j = i + 1; j < nc; j++) if (c[j].d < c[i].d) { Cand t = c[i]; c[i] = c[j]; c[j] = t; }
+    int n = nc < maxRoads ? nc : maxRoads;
+    for (int i = 0; i < n; i++) { abxy[i * 4] = c[i].ax; abxy[i * 4 + 1] = c[i].ay; abxy[i * 4 + 2] = c[i].bx; abxy[i * 4 + 3] = c[i].by; halfW[i] = c[i].hw; }
+    return n;
+}
+
+bool rpgShadeView(float& x, float& y) {
+    if (!L || !L->s.shadeGlimmer || L->under || L->inside) return false;
+    x = L->s.shadeX - L->s.px; y = L->s.shadeY - L->s.py;
+    return x * x + y * y < 40.f * 40.f;
+}
+
+}   // namespace mantis
