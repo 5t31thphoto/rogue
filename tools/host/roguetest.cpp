@@ -373,6 +373,41 @@ int main(int argc, char** argv) {
       shot("18_menagerie");
       for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on) despawnActor(i);
     }
+    if (getenv("WALKERS")) {   // villagers crossing in front of you, in the game's own renderer, frame by frame
+      const float fx = cosf(currentYaw), fy = sinf(currentYaw);
+      static const uint32_t SEEDS[4] = {0x5EED01u, 0x5EED07u, 0x5EED0Cu, 0x5EED15u};
+      static const uint8_t ROLES[4] = {2, 5, 9, 12};
+      int ids[4] = {-1, -1, -1, -1};
+      for (int k = 0; k < 3; k++) {
+        float d = k == 0 ? 4.1f : k == 1 ? 5.4f : 8.f, lat = k == 1 ? 3.6f : -3.6f;
+        int i = spawnActor(AK_FOLK, L->s.px + fx * d + sxn * lat, L->s.py + fy * d + syn * lat, -1, SEEDS[k]);
+        if (i < 0) continue;
+        Actor& a = L->actors[i];
+        setLook(a, SEEDS[k], ROLES[k], (uint8_t)(1u << k));
+        a.fadeT = 1.f; a.hostile = false; a.aggro = false;
+        float dir = k == 1 ? -1.f : 1.f;
+        a.homeX = a.x + sxn * dir * 40.f; a.homeY = a.y + syn * dir * 40.f;
+        ids[k] = i;
+        for (int view = 1; view <= 3; view++) for (int pose = 2; pose < 10; pose++) {
+          if (k == 0) kit::warmFrame(SEEDS[k], a.look, kit::frameOf((uint8_t)view, (uint8_t)pose), true);
+          kit::warmFrame(SEEDS[k], a.look, kit::frameOf((uint8_t)view, (uint8_t)pose), false);
+        }
+        for (int j = 0; j < 200; j++) kit::pump();
+      }
+      for (int f = 0; f < 120; f++) {
+        frame(0, 0);
+        if (f % 2 == 0) { char nm[32]; snprintf(nm, sizeof nm, "walk_%02d", f / 2); shot(nm); }
+      }
+      if (getenv("DUMPLOOK")) for (int k = 0; k < 3; k++) if (ids[k] >= 0) for (int view = 0; view < 5; view++) for (int pose = 0; pose < 10; pose += 2) {
+        const ActorFrame* fr = kit::figure(SEEDS[k], L->actors[ids[k]].look, kit::frameOf((uint8_t)view, (uint8_t)pose), true);
+        if (!fr || !fr->rgb) continue;
+        char nm[64]; snprintf(nm, sizeof nm, "snaps/look_%d_%d_%d.ppm", k, view, pose);
+        FILE* o = fopen(nm, "wb"); if (!o) continue; fprintf(o, "P6 %d %d 255\n", fr->w, fr->h);
+        for (int i = 0; i < fr->w * fr->h; i++) { uint16_t c = fr->rgb[i]; uint8_t px[3] = {(uint8_t)(fr->px[i] ? ((c >> 11) & 31) * 255 / 31 : 62), (uint8_t)(fr->px[i] ? ((c >> 5) & 63) * 255 / 63 : 70), (uint8_t)(fr->px[i] ? (c & 31) * 255 / 31 : 64)}; fwrite(px, 1, 3, o); }
+        fclose(o);
+      }
+      for (int k = 0; k < 4; k++) if (ids[k] >= 0) despawnActor(ids[k]);
+    }
     L->combat = -1; L->target = -1;
     standAt(bx0, by0, currentYaw); settle(4);
   }

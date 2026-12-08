@@ -817,7 +817,7 @@ static const ActorFrame* paintInto(uint32_t* slotKey, uint32_t* slotUsed, uint8_
     s_an.clip = clip < CL_N ? clip : CL_STAND; s_an.fi = fi; s_an.ph = (float)fi / (float)clipFrames(s_an.clip);
     bool act = clip == CL_STRIKE && fi == 1;
     const ActorFrame* out = nullptr;
-    if (S.form == F_FOLK) out = folkFrame(S, sp, (clip == CL_WALK || clip == CL_RUN) ? (uint8_t)(2 + fi % 4) : act ? 1 : 0, hi, fr, px, rgb);   // the folk walk like people
+    if (S.form == F_FOLK) out = folkFrame(S, sp, (clip == CL_WALK || clip == CL_RUN) ? (uint8_t)(2 + (fi % 4) * 2) : act ? 1 : 0, hi, fr, px, rgb);   // the folk walk like people
     else {
         F->init(tall ? 40 : 64, tall ? 64 : 48, hi ? 2 : 1);
         if (S.niche == 4) F->outline = {30, 20, 14};

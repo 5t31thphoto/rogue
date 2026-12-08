@@ -1,6 +1,7 @@
 // Rogue Mantis: the parts kit. See kit.h.
 #include "kit.h"
 #include "paint.h"
+#include "sculpt.h"
 #include "mem.h"
 #include <math.h>
 #include <string.h>
@@ -114,13 +115,14 @@ struct Pose {
     bool act;
     float lhx, lhy, rhx, rhy;       // hands
     float lift[2], step[2];         // each foot (0 left, 1 right): raised off the ground, and moved out or in (a stride, seen from the front)
+    float bust, hemSw, hair;        // the soft things, a beat behind the body: the bust's rise and fall, a long hem's swing, long hair's swing
 };
 // the frames a person has: standing, the gesture, and four of a walk
-enum : uint8_t { FR_IDLE, FR_ACT, FR_WALK0, FR_N = FR_WALK0 + 4 };
+enum : uint8_t { FR_IDLE, FR_ACT, FR_WALK0, FR_N = FR_WALK0 + 8 };
 static Pose poseFor(uint8_t build, uint8_t frame, uint8_t sex, uint8_t age) {
     const bool act = frame == FR_ACT;
     Pose p;
-    p.lift[0] = p.lift[1] = p.step[0] = p.step[1] = 0.f;
+    p.lift[0] = p.lift[1] = p.step[0] = p.step[1] = 0.f; p.bust = p.hemSw = p.hair = 0.f;
     p.cx = 24; p.G = 63; p.hy = 15; p.hrx = 5.4f; p.hry = 6.1f; p.sy = 24; p.hip = 40; p.hem = 51;
     p.rw0 = 8; p.rw1 = 11; p.spread = 10; p.arm = 14; p.belly = 0; p.lean = 0;
     switch (build) {
@@ -142,7 +144,10 @@ static Pose poseFor(uint8_t build, uint8_t frame, uint8_t sex, uint8_t age) {
     if (act) { p.rhx = p.cx + p.spread + 5; p.rhy = p.sy - 6; }
     else { p.rhx = p.cx + p.spread + 1 + p.lean; p.rhy = p.sy + p.arm - 2; }
     if (frame >= FR_WALK0 && frame < FR_N) {                // the walk: one foot lifts while the other bears the weight; arms swing against the legs
-        const float ph = (frame - FR_WALK0) / 4.f * 6.2832f, k = build == KB_CHILD ? 0.7f : 1.f;
+        const float ph = (frame - FR_WALK0) / 8.f * 6.2832f, k = build == KB_CHILD ? 0.7f : 1.f;
+        p.bust = 0.8f * sinf(2.f * ph - 1.3f) * k;           // a beat behind each step's rise and fall
+        p.hemSw = 1.4f * sinf(ph - 0.75f) * k;                  // swung by the hips, lagging them
+        p.hair = -1.4f * sinf(ph - 0.95f) * k;
         for (int i = 0; i < 2; i++) {
             float c = cosf(ph + i * 3.1416f);
             p.lift[i] = (c > 0.f ? c : 0.f) * 3.4f * k;         // the swinging foot, off the ground
@@ -191,8 +196,8 @@ static void boots(Ctx& c) {
     }
 }
 static void bodyPoly(Fig& f, const Pose& p, float top, float bot, float w0, float w1, int mat) {
-    float L = p.lean * 0.5f;
-    float q[8] = {p.cx - w0 + L, top, p.cx + w0 + 1 + L, top, p.cx + w1 + 1, bot, p.cx - w1, bot};
+    float L = p.lean * 0.5f, sw = p.hemSw * fminf(1.f, fmaxf(0.f, (bot - p.hip) / (p.G - p.hip)));
+    float q[8] = {p.cx - w0 + L, top, p.cx + w0 + 1 + L, top, p.cx + w1 + 1 + sw, bot, p.cx - w1 + sw, bot};
     f.poly(q, 4, mat);
 }
 // The body under the clothes: a man's chest and a straight waist; a woman's bust, waist and the curve of her hips.
@@ -231,13 +236,13 @@ static void torso(Ctx& c, float top, float bot, float hemW, int mat) {
     if (!(top <= p.sy + 1)) return;
     if (fem) {
         // the bust: two rounded forms of the same cloth (no seam: their shape is what the light finds)
-        float br = 1.55f + bust * 0.4f, bx = 1.25f + bust * 0.28f, bcy = by - 0.4f;
+        float br = 1.55f + bust * 0.4f, bx = 1.25f + bust * 0.28f, bcy0 = by - 0.4f, bcy = bcy0 + p.bust * (0.55f + bust * 0.25f);
         if (neck < 2) {
             for (int side = -1; side <= 1; side += 2) f.ellipse(cx + side * bx + L * 0.8f, bcy, br, br * 0.8f, mat);
         } else {
             // a low square neckline: the bodice presses her breasts up; their tops show above it, meeting at the centre
             int sk = c.m[KS_SKIN];
-            float ny = bcy + br * 0.15f - (neck == 3 ? 0.5f : 0.f), nw = p.rw0 - 1.2f;
+            float ny = bcy0 + br * 0.15f - (neck == 3 ? 0.5f : 0.f), nw = p.rw0 - 1.2f;
             f.rect(cx - nw + L, top, cx + nw + L, ny, sk);                                   // the chest above
             for (int side = -1; side <= 1; side += 2) {                                       // each breast: a round form, cut by the bodice
                 float ex = cx + side * bx + L * 0.8f;
@@ -350,10 +355,10 @@ static void drawGarment(Ctx& c, uint8_t id) {
                 {   // the skirt: it falls from the hips in a bell and ends in a curved hem
                     float t0 = p.hip + 1, hw0 = p.rw0 + 0.4f + bodyHips(*c.r) * 0.75f, hw1 = p.rw1 + 2.6f + bodyHips(*c.r) * 0.5f, bot = p.G - 3;
                     float q[24]; int n = 0;
-                    for (int k = 0; k <= 5; k++) { float t = k / 5.f, w = hw0 + (hw1 - hw0) * sqrtf(t); q[n++] = p.cx + w + 1; q[n++] = t0 + (bot - t0) * t; }
-                    for (int k = 5; k >= 0; k--) { float t = k / 5.f, w = hw0 + (hw1 - hw0) * sqrtf(t); q[n++] = p.cx - w; q[n++] = t0 + (bot - t0) * t + (k == 5 ? 0.f : 0.f); }
+                    for (int k = 0; k <= 5; k++) { float t = k / 5.f, w = hw0 + (hw1 - hw0) * sqrtf(t); q[n++] = p.cx + w + 1 + p.hemSw * t * sqrtf(t); q[n++] = t0 + (bot - t0) * t; }
+                    for (int k = 5; k >= 0; k--) { float t = k / 5.f, w = hw0 + (hw1 - hw0) * sqrtf(t); q[n++] = p.cx - w + p.hemSw * t * sqrtf(t); q[n++] = t0 + (bot - t0) * t; }
                     f.poly(q, n / 2, m);
-                    f.ellipse(p.cx + 0.5f, bot - 0.4f, hw1, 1.4f, m);                       // the hem's curve, toward you
+                    f.ellipse(p.cx + 0.5f + p.hemSw, bot - 0.4f, hw1, 1.4f, m);               // the hem's curve, toward you
                 }
                 float wy = p.hip - 5;
                 f.line(p.cx - p.rw0 + 2.4f + L * 0.5f, wy, p.cx + p.rw0 - 2.4f + L * 0.5f, wy, c.m[KS_TRIM]);
@@ -673,15 +678,16 @@ static void drawHair(Ctx& c, uint8_t id, int phase) {
         switch (id) {
             case P_LONGHAIR:
                 if (fem) {                                // it falls past the shoulders and moves: wider at the ends, a wave in it
-                    float q[12] = {hx - rx - 1, y - 2, hx + rx + 1, y - 2, hx + rx + 2.5f, p.sy + 6, hx + rx + 1, p.sy + 11, hx - rx - 1.5f, p.sy + 12, hx - rx - 3, p.sy + 6};
+                    const float hs = p.hair;
+                    float q[12] = {hx - rx - 1, y - 2, hx + rx + 1, y - 2, hx + rx + 2.5f + hs * 0.5f, p.sy + 6, hx + rx + 1 + hs, p.sy + 11, hx - rx - 1.5f + hs, p.sy + 12, hx - rx - 3 + hs * 0.5f, p.sy + 6};
                     f.poly(q, 6, h);
                 } else f.rect(hx - rx - 1, y - 2, hx + rx + 1, p.sy + 7, h);
                 break;
             case P_BRAID:
-                if (fem) { for (int k = 0; k < 7; k++) f.ellipse(hx + rx - 0.5f - k * 0.3f, y + 3 + k * 3, 1.5f, 1.6f, h); f.px(hx + rx - 2.5f, y + 24, c.m[KS_TRIM]); }
+                if (fem) { for (int k = 0; k < 7; k++) f.ellipse(hx + rx - 0.5f - k * 0.3f + p.hair * k / 6.f, y + 3 + k * 3, 1.5f, 1.6f, h); f.px(hx + rx - 2.5f, y + 24, c.m[KS_TRIM]); }
                 else { for (int k = 0; k < 6; k++) f.ellipse(hx - rx + 0.5f, y + 2 + k * 3, 1.3f, 1.5f, h); f.px(hx - rx + 0.5f, y + 20, c.m[KS_TRIM]); }
                 break;
-            case P_TAIL: f.line(hx + rx - 1, y - 2, hx + rx + 3, y + (fem ? 14 : 10), h, 2); break;
+            case P_TAIL: f.line(hx + rx - 1, y - 2, hx + rx + 3 + p.hair, y + (fem ? 14 : 10), h, 2); break;
             case P_WILDHAIR: f.ellipse(hx, y - 1, rx + 2.5f, ry + 1.5f, h); break;
             case P_CURLS: if (fem) { for (int k = 0; k < 9; k++) f.ellipse(hx - rx - 1 + (k % 3) * (rx + 1), y + (k / 3) * 4.f, 2.f, 2.2f, h); } else f.ellipse(hx, y - 1, rx + 2.f, ry + 1.f, h); break;
             case P_BUN: if (fem) { f.line(hx - rx, y - 1, hx - rx - 1, y + 5, h); f.line(hx + rx, y - 1, hx + rx + 1, y + 5, h); } break;   // loose strands at the temples
@@ -867,6 +873,8 @@ static void drawExtra(Ctx& c, uint8_t id) {
     }
 }
 
+static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c);
+void setSculpted(bool) {}
 void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
     Fig* F = canvas();
     if (!F) return;
@@ -875,7 +883,7 @@ void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
     Ctx c;
     memset(&c, 0, sizeof c);
     c.f = F; c.r = &r;
-    c.p = poseFor(r.build, frame, r.sex, r.age);
+    c.p = poseFor(r.build, (uint8_t)(frame & 15), r.sex, r.age);
     for (int s = 0; s < KS_N; s++) {
         if (s == KS_SKIN) { Mat sk = tones3({MATS[r.mat[s]].d[0], MATS[r.mat[s]].d[1], MATS[r.mat[s]].d[2]}, {MATS[r.mat[s]].m[0], MATS[r.mat[s]].m[1], MATS[r.mat[s]].m[2]}, {MATS[r.mat[s]].l[0], MATS[r.mat[s]].l[1], MATS[r.mat[s]].l[2]}); sk.soft = true; c.m[s] = f.mat(sk); }
         else c.m[s] = mk(f, r.mat[s]);
@@ -883,7 +891,7 @@ void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
     c.eye = f.mat(detail(20, 16, 22));
     c.chemise = (r.sex && r.part[KC_GARMENT] == P_DRESS && (r.marks & KF_SHEEN) && ((r.mat[KS_MAIN] + r.mat[KS_HAIR]) % 5u) != 0) ? mk(f, KM_LINEN) : 0;
     const uint8_t* P = r.part;
-    // back to front
+    if ((frame >> 4) != 0 || ((frame & 15) >= FR_WALK0 && (frame & 15) < FR_N)) { paintTurned(r, frame, hi, c); return; }   // turned, or walking
     drawBack(c, P[KC_BACK]);
     drawHair(c, P[KC_HAIR], 0);
     drawHat(c, P[KC_HAT], 0);
@@ -903,12 +911,13 @@ void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
     drawHeldL(c, P[KC_HELD_L]);
     finish(c);
 }
+#include "kit_turn.inc"
 
 // ================================================================================================ the cache
 // Far frames (48 x 64) for everyone in sight; near frames (96 x 128) only for the few within a few paces.
 struct Slot { uint32_t key; uint32_t used; uint8_t act; ActorFrame fr; uint8_t px[48 * 64]; };
 struct HSlot { uint32_t key; uint32_t used; uint8_t act; ActorFrame fr; uint8_t px[96 * 128]; uint16_t rgb[96 * 128]; };
-constexpr int CACHE_N = 96, HCACHE_N = 16;                 // (each person has six frames now: stand, gesture, four of a walk)
+constexpr int CACHE_N = 128, HCACHE_N = 32;                // (each person has six frames now: stand, gesture, four of a walk)
 static Slot* s_cache = nullptr;
 static HSlot* s_hcache = nullptr;
 static uint32_t s_tick = 0;
@@ -940,12 +949,12 @@ bool figureReady(uint32_t key, const Recipe& r, uint8_t act, bool hi) {
 
 // ask ahead: a little ring of recipes waiting to be painted, one frame a call to pump()
 struct Want { uint32_t key; Recipe r; uint8_t hi, frame; };
-static Want s_want[24];
+static Want s_want[64];
 static int s_wantN = 0;
 void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi) {
     if (figureReady(key, r, frame, hi)) return;
     for (int i = 0; i < s_wantN; i++) if (s_want[i].key == key && s_want[i].hi == (uint8_t)hi && s_want[i].frame == frame) return;
-    if (s_wantN < 24) s_want[s_wantN++] = {key, r, (uint8_t)hi, frame};
+    if (s_wantN < 64) s_want[s_wantN++] = {key, r, (uint8_t)hi, frame};
 }
 void warm(uint32_t key, const Recipe& r, bool hi) { warmFrame(key, r, FR_IDLE, hi); warmFrame(key, r, FR_ACT, hi); }
 void pump() {
@@ -958,7 +967,7 @@ void pump() {
         return;                                                    // one frame a call
     }
 }
-uint8_t walkFrame(float stride) { int f = (int)floorf(stride * 4.f); return (uint8_t)(FR_WALK0 + (f & 3)); }
+uint8_t walkFrame(float stride) { int f = (int)floorf(stride * 8.f); return (uint8_t)(2 + (f & 7)); }
 
 // ================================================================================================ wardrobes
 static uint32_t hx(uint32_t a, uint32_t b) { uint32_t h = a * 2654435761u ^ (b + 0x9E3779B9u + (a << 6) + (a >> 2)); h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; return h; }

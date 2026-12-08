@@ -96,16 +96,18 @@ int main(int argc, char** argv) {
         }
         save(im, "snaps/kit_near.ppm");
     }
-    if (getenv("PWALK")) {   // people, every frame: stand, gesture, the four of a walk
-        for (int k = 0; k < 6; k++) {
-            kit::Look w = {base * 7919u + (uint32_t)k * 104729u, (uint8_t)(k * 3 % 16), (uint8_t)(1u << (k % 8)), (uint8_t)(k & 1), 1, (uint8_t)(k % 4), 0};
+    if (getenv("PWALK")) {   // people: every view, standing and the eight of a walk
+        int nk = atoi(getenv("PWALK")); if (nk < 1) nk = 4;
+        for (int k = 0; k < nk; k++) {
+            kit::Look w = {base * 7919u + (uint32_t)k * 104729u, (uint8_t)(k * 3 % 16), (uint8_t)(1u << (k % 8)), (uint8_t)((k + 1) & 1), 1, (uint8_t)(k % 4), 0};
             kit::Recipe r = kit::wardrobe(w);
-            for (int fr = 0; fr < 6; fr++) {
-                Img im(100, 132, 0);
-                for (size_t i = 0; i < im.p.size(); i += 3) { im.p[i] = 62; im.p[i + 1] = 70; im.p[i + 2] = 64; }
-                blitRGB(im, kit::figure(w.seed, r, (uint8_t)fr, true), 2, 2, 1);
-                char path[64]; snprintf(path, sizeof path, "snaps/pwalk_%d_%d.ppm", k, fr); save(im, path);
-            }
+            for (int view = 0; view < 5; view++)
+                for (int pose = 0; pose < 11; pose++) {
+                    Img im(100, 132, 0);
+                    for (size_t i = 0; i < im.p.size(); i += 3) { im.p[i] = 62; im.p[i + 1] = 70; im.p[i + 2] = 64; }
+                    blitRGB(im, kit::figure(w.seed, r, kit::frameOf((uint8_t)view, (uint8_t)pose), true), 2, 2, 1);
+                    char path[64]; snprintf(path, sizeof path, "snaps/pw_%d_%d_%d.ppm", k, view, pose); save(im, path);
+                }
         }
         printf("people frames in snaps/\n");
         return 0;
@@ -114,7 +116,19 @@ int main(int argc, char** argv) {
         mantis::rpg::bestiaryRoll(base * 0x9E3779B1u + 7u);
         clock_t t0 = clock(); int n = 0;
         for (int sp = 0; sp < 48; sp++) for (int fi = 0; fi < 4; fi++) { mantis::rpg::beastFrameA(sp, mantis::rpg::CL_WALK, (uint8_t)fi, true, true); mantis::rpg::beastFrameA(sp, mantis::rpg::CL_WALK, (uint8_t)fi, false, true); n += 2; }
-        printf("%d frames, %.2f ms each\n", n, (clock() - t0) * 1000.0 / CLOCKS_PER_SEC / n);
+        printf("paint (rig + sculpt + light): %d frames, %.3f ms each\n", n, (clock() - t0) * 1000.0 / CLOCKS_PER_SEC / n);
+        {   // draw an already-painted frame: a scaled, transparent blit into the 160x120 world buffer, like the renderer does
+            static uint8_t fb[160 * 120];
+            const ActorFrame* fr = mantis::rpg::beastFrameA(1, mantis::rpg::CL_WALK, 1, false, true);
+            int reps = 200000; volatile uint32_t sink = 0; clock_t t1 = clock();
+            for (int r = 0; r < reps; r++) {
+                int dw = 30 + (r & 15), dh = dw * fr->h / fr->w, x0 = 40 + (r & 7), y0 = 50;
+                for (int y = 0; y < dh; y++) { int sy = y * fr->h / dh; const uint8_t* row = fr->px + sy * fr->w;
+                    for (int x = 0; x < dw; x++) { uint8_t c = row[x * fr->w / dw]; if (c) fb[(y0 + y) * 160 + x0 + x] = c; } }
+                sink += fb[r % (160 * 120)];
+            }
+            printf("blit a painted frame (~38x28 px on screen): %.4f ms each\n", (clock() - t1) * 1000.0 / CLOCKS_PER_SEC / reps);
+        }
         return 0;
     }
     if (getenv("ANIM")) {   // every clip of a few species, frame by frame (for the animation previews)

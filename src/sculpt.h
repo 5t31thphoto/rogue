@@ -18,12 +18,12 @@ namespace mantis {
 namespace paint {
 
 struct Sculpt {
-    enum { MAXP = 80, MAXL = 4 };
+    enum { MAXP = 128, MAXL = 6 };
     struct P { float ax, ay, az, ar, bx, by, bz, br, rx, ry, zs; uint8_t ell, layer, tag; int mat; };
     P p[MAXP];
     int n;
     float K[MAXL];                  // each layer's melt: lower melts wider; 40+ is a hard join
-    void reset() { n = 0; K[0] = 5.f; K[1] = 5.f; K[2] = 9.f; K[3] = 40.f; }
+    void reset() { n = 0; K[0] = 5.f; K[1] = 5.f; K[2] = 9.f; K[3] = 40.f; K[4] = 7.f; K[5] = 6.f; }
     // a limb: from (a) to (b) in figure units, radius ar..br, centre depth az..bz (+ toward you); zs flattens it
     void cap(int layer, int mat, float ax, float ay, float az, float ar, float bx, float by, float bz, float br, float zs = 1.f, int tag = 0) {
         if (n >= MAXP) return;

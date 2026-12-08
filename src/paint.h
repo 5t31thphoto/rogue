@@ -31,7 +31,8 @@ struct Fig {
     Mat mats[48];
     int nm;
     RGB outline;
-    void init(int W, int H, int scale = 1) { S = scale; w = W * scale; h = H * scale; memset(m, 0, sizeof m); memset(nx, 0, sizeof nx); memset(ny, 0, sizeof ny); nm = 0; outline = {14, 10, 22}; }
+    int16_t* zb; int16_t zcur;     // when zb is set, every shape is depth-tested at zcur (a limb drawn at its depth)
+    void init(int W, int H, int scale = 1) { S = scale; w = W * scale; h = H * scale; const size_t used = (size_t)(h < 128 ? h : 128) * 128; memset(m, 0, used); memset(nx, 0, used); memset(ny, 0, used); nm = 0; outline = {14, 10, 22}; zb = nullptr; zcur = 0; }
     int mat(const Mat& x) {                                   // the same material twice is one material
         for (int i = 0; i < nm; i++) if (!memcmp(&mats[i], &x, sizeof x)) return i + 1;
         if (nm >= 48) return nm;
@@ -40,6 +41,7 @@ struct Fig {
     // every shape writes what it is: its material, and (unless it's a detail painted on a form) the form's normal
     void rawN(int ix, int iy, int k, float fx, float fy) {
         if (ix < 0 || ix >= w || iy < 0 || iy >= h) return;
+        if (zb) { int16_t& z = zb[iy * 128 + ix]; if (zcur < z) return; z = zcur; }
         m[iy * 128 + ix] = (uint8_t)k;
         if (k && mats[k - 1].detail) return;
         nx[iy * 128 + ix] = (int8_t)(fx < -1.f ? -127 : fx > 1.f ? 127 : fx * 127.f); ny[iy * 128 + ix] = (int8_t)(fy < -1.f ? -127 : fy > 1.f ? 127 : fy * 127.f);

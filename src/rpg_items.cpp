@@ -195,11 +195,11 @@ bool bagAdd(const Gear& g, bool announce) {
     if (!g.base) return false;
     Save& s = L->s;
     if (gearKind(g) == IK_DRAUGHT)                                  // draughts and food stack
-        for (int i = 0; i < BAG_N; i++) if (s.bag[i].base == g.base && s.bag[i].aff == g.aff && s.bag[i].qual == g.qual) { s.bag[i].seed = (uint16_t)(s.bag[i].seed + (g.seed ? g.seed : 1)); if (announce) { char n[40]; gearName(g, n, sizeof n); note("+ %.30s", n); } dirty(); return true; }
+        for (int i = 0; i < BAG_N; i++) if (s.bag[i].base == g.base && s.bag[i].aff == g.aff && s.bag[i].qual == g.qual) { s.bag[i].seed = (uint16_t)(s.bag[i].seed + (g.seed ? g.seed : 1)); if (announce) { char n[40]; gearName(g, n, sizeof n); note("+ %.48s", n); } dirty(); return true; }
     for (int i = 0; i < BAG_N; i++) {
         if (s.bag[i].base) continue;
         s.bag[i] = g;
-        if (announce) { char n[40]; gearName(g, n, sizeof n); note("+ %.30s", n); }
+        if (announce) { char n[40]; gearName(g, n, sizeof n); note("+ %.48s", n); }
         dirty();
         return true;
     }
@@ -220,7 +220,7 @@ void bagUse(int i) {
         slot = ref;
         char n[40]; gearName(g, n, sizeof n);
         const char* how = k == IK_WEAPON ? "IN HAND" : k == IK_ARMOR ? "WORN" : "AT YOUR NECK";
-        if (g.aff) note("%s: %.22s", how, gearNote(g)); else note("%s: %.24s", how, n);
+        if (g.aff) note("%s: %.40s", how, gearNote(g)); else note("%s: %.40s", how, n);
     }
     else if (k == IK_DRAUGHT) {
         float alch = 1.f + mastery(SK_ALCHEMY) * 0.15f;

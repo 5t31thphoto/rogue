@@ -101,36 +101,75 @@ uint8_t vcol(int r, int g, int b) { return vcolFor(r, g, b); }
 // the upper left (with a little bounce from below), so the light follows the body that's there, not the outline of the
 // drawing. Details painted on a form (an eye, a stitch) keep their own colour. Then a dark outline against empty space,
 // and a softer one where one material meets another.
+// A material's colours are worked out once, not per pixel: its lit ramp (32 steps from shadow to light), the same ramp
+// darkened at a seam, and its outline. Each step is matched to the palette the first time it's used and remembered for
+// every frame after (a person's materials are the same in all their frames), so the bake itself is a light per pixel
+// and a table read.
+struct Ramp { uint32_t key; uint32_t have[2]; uint8_t vi[2][32]; uint16_t rgb[2][32]; uint8_t outV, flatV; uint16_t outRgb, flatRgb; bool haveOut, haveFlat; };
+static Ramp* s_ramps = nullptr;
+static const int RAMP_N = 256;
+static uint32_t matKey(const Mat& M, const RGB& ol) {
+    uint32_t h = 2166136261u;
+    auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+    for (int i = 0; i < 3; i++) { mix(M.t[i].r); mix(M.t[i].g); mix(M.t[i].b); }
+    mix(M.n); mix(M.flat); mix(M.soft); mix(ol.r); mix(ol.g); mix(ol.b);
+    return h | 1u;
+}
+static inline uint16_t to565(const RGB& c) { uint16_t v = (uint16_t)(((c.r & 0xF8) << 8) | ((c.g & 0xFC) << 3) | (c.b >> 3)); return v ? v : 0x0821; }
+static inline RGB lerpC(const RGB& p, const RGB& r, float t) { return RGB{(uint8_t)(p.r + (r.r - p.r) * t), (uint8_t)(p.g + (r.g - p.g) * t), (uint8_t)(p.b + (r.b - p.b) * t)}; }
+static Ramp* rampOf(const Mat& M, const RGB& ol) {
+    if (!s_ramps) { s_ramps = (Ramp*)memSlow(sizeof(Ramp) * RAMP_N); if (!s_ramps) return nullptr; memset(s_ramps, 0, sizeof(Ramp) * RAMP_N); }
+    uint32_t key = matKey(M, ol);
+    Ramp& R = s_ramps[(key * 2654435761u) >> 24];
+    if (R.key != key) { memset(&R, 0, sizeof R); R.key = key; }
+    return &R;
+}
 bool bakeTo(const Fig& f, float ppm, ActorFrame& fr, uint8_t* out, uint16_t* rgb) {
     if (!out) return false;
     const int W = f.w, H = f.h;
     const float Lx = -0.5f, Ly = -0.6f, Lz = 0.62f;
-    auto lerp = [](const RGB& p, const RGB& r, float t) { return RGB{(uint8_t)(p.r + (r.r - p.r) * t), (uint8_t)(p.g + (r.g - p.g) * t), (uint8_t)(p.b + (r.b - p.b) * t)}; };
+    Ramp* rp[48]; bool blends[48];                                     // (a detail or a merged material never draws a seam)
+    for (int i = 0; i < f.nm && i < 48; i++) { rp[i] = rampOf(f.mats[i], f.outline); blends[i] = f.mats[i].detail || f.mats[i].merge; }
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             int k = f.at(x, y);
             if (!k) { out[y * W + x] = 255; if (rgb) rgb[y * W + x] = 0; continue; }
             const Mat& M = f.mats[k - 1];
-            RGB c;
-            if (M.n == 1 || M.flat) c = M.t[1];
-            else {
+            Ramp* R = rp[k - 1];
+            uint8_t v; uint16_t c565;
+            const bool inner = x > 0 && y > 0 && x < W - 1 && y < H - 1;         // (away from the border, neighbours are read directly)
+            const uint8_t* mp = f.m + y * 128 + x;
+            const int nR = inner ? mp[1] : f.at(x + 1, y), nL = inner ? mp[-1] : f.at(x - 1, y), nD = inner ? mp[128] : f.at(x, y + 1), nU = inner ? mp[-128] : f.at(x, y - 1);
+            const bool edge = !M.flat && (!nR || !nL || !nD || !nU);
+            if (edge) {                                                     // against the empty: the outline
+                if (!R->haveOut) {
+                    const RGB& d = M.t[0]; float k2 = M.soft ? 0.5f : 0.66f;
+                    RGB c = {(uint8_t)(d.r * (1 - k2) + f.outline.r * k2), (uint8_t)(d.g * (1 - k2) + f.outline.g * k2), (uint8_t)(d.b * (1 - k2) + f.outline.b * k2)};
+                    R->outV = vcolFor(c.r, c.g, c.b); R->outRgb = to565(c); R->haveOut = true;
+                }
+                v = R->outV; c565 = R->outRgb;
+            } else if (M.n == 1 || M.flat) {
+                if (!R->haveFlat) { R->flatV = vcolFor(M.t[1].r, M.t[1].g, M.t[1].b); R->flatRgb = to565(M.t[1]); R->haveFlat = true; }
+                v = R->flatV; c565 = R->flatRgb;
+            } else {
                 float nx = f.nx[y * 128 + x] / 127.f, ny = f.ny[y * 128 + x] / 127.f;
                 float nz2 = 1.f - nx * nx - ny * ny, nz = nz2 > 0.f ? sqrtf(nz2) : 0.f;
                 float dif = nx * Lx + ny * Ly + nz * Lz;
                 float sh = fminf(1.f, fmaxf(0.f, 0.22f + dif * 0.85f + fmaxf(0.f, ny) * 0.1f));
                 if (M.soft) sh = 0.25f + sh * 0.75f;
-                c = sh < 0.55f ? lerp(M.t[0], M.t[1], sh / 0.55f) : lerp(M.t[1], M.t[2], (sh - 0.55f) / 0.45f);
-                int r1 = f.at(x + 1, y), d1 = f.at(x, y + 1);
-                auto other = [&](int q) { return q && q != k && !f.mats[q - 1].detail && !(M.merge || f.mats[q - 1].merge); };
-                if (other(r1) || other(d1)) c = lerp(c, M.t[0], 0.5f);
+                int lv = (int)(sh * 31.f + 0.5f);
+                auto other = [&](int q) { return q && q != k && !blends[q - 1] && !M.merge; };
+                int seam = (other(nR) || other(nD)) ? 1 : 0;
+                if (!(R->have[seam] >> lv & 1u)) {
+                    float s2 = lv / 31.f;
+                    RGB c = s2 < 0.55f ? lerpC(M.t[0], M.t[1], s2 / 0.55f) : lerpC(M.t[1], M.t[2], (s2 - 0.55f) / 0.45f);
+                    if (seam) c = lerpC(c, M.t[0], 0.5f);
+                    R->vi[seam][lv] = vcolFor(c.r, c.g, c.b); R->rgb[seam][lv] = to565(c); R->have[seam] |= 1u << lv;
+                }
+                v = R->vi[seam][lv]; c565 = R->rgb[seam][lv];
             }
-            if (!M.flat && (!f.at(x + 1, y) || !f.at(x - 1, y) || !f.at(x, y + 1) || !f.at(x, y - 1))) {
-                const RGB& d = M.t[0];
-                float k2 = M.soft ? 0.5f : 0.66f;
-                c = {(uint8_t)(d.r * (1 - k2) + f.outline.r * k2), (uint8_t)(d.g * (1 - k2) + f.outline.g * k2), (uint8_t)(d.b * (1 - k2) + f.outline.b * k2)};
-            }
-            out[y * W + x] = vcolFor(c.r, c.g, c.b);
-            if (rgb) { uint16_t v = (uint16_t)(((c.r & 0xF8) << 8) | ((c.g & 0xFC) << 3) | (c.b >> 3)); rgb[y * W + x] = v ? v : 0x0821; }
+            out[y * W + x] = v;
+            if (rgb) rgb[y * W + x] = c565;
         }
     fr = {(uint8_t)W, (uint8_t)H, ppm, out, rgb};
     return true;

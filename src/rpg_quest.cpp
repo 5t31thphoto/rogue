@@ -260,7 +260,7 @@ static int addRun(const QuestRun& q) {
         L->s.quests[i].flags |= QF_ACTIVE;
         int t = threadIdx(q.def);
         if (t >= 0) L->s.thread[t] = 1;
-        note("NEW DEED: %.22s", questTitle(L->s.quests[i]));
+        note("NEW DEED: %.40s", questTitle(L->s.quests[i]));
         dirty();
         return i;
     }
@@ -271,7 +271,7 @@ static void endRun(int i, bool done) {
     QuestRun& q = L->s.quests[i];
     int t = threadIdx(q.def);
     if (t >= 0) L->s.thread[t] = done ? 255 : 0;
-    if (done) note("DONE: %.26s", questTitle(q));
+    if (done) note("DONE: %.44s", questTitle(q));
     // anyone who was only here for this quest goes
     for (int k = 0; k < MAX_ACTORS; k++) if (L->actors[k].on && L->actors[k].quest == i + 1) { L->actors[k].quest = 0; if (!L->actors[k].hostile) L->actors[k].deathT = 0.001f; }
     memset(&q, 0, sizeof q);

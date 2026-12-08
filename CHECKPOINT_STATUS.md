@@ -1,4 +1,88 @@
-# Rogue Mantis: checkpoint 0.5.4 status
+# Rogue Mantis: checkpoint 0.5.7 status
+
+0.5.7 builds people from pieces drawn once.
+
+* **A person's pieces are drawn once,** at near scale, by the approved painter, with the soft things at rest: the
+  trunk, the head, what hangs behind, and what each hand holds (`piecesFor` in `src/kit_turn.inc`).
+  * Each piece row's edges, and what its back half is made of, are worked out once with it.
+* **Every frame of every view, near or far, is made from the pieces:**
+  * The pieces are turned to the view.
+  * The armature's deforms are applied:
+    * the hem and long hair swing row by row;
+    * the bust and belly bounce inside their own region;
+    * the hem swings forward and back, and cloaks trail.
+  * The limbs are drawn at the joints.
+  * A far frame samples the near pieces at half size.
+* **The bake** reads neighbours directly away from the edges, and seam rules are worked out per material once.
+* **Measured on the host:**
+  * Per frame for one person after their first frame: near 0.20 ms, far 0.06 ms (0.5.5: 1.02 / 0.29).
+  * A new person's first near frame, which builds their pieces and colours too: worst 0.79 ms.
+  * A creature's near frame, still sculpted whole: worst 1.23 ms.
+* **Next, toward a 12 ms worst case on the Core2:**
+  * Creatures go to pieces too: sculpt each body plan's parts once per view, and draw the legs at the joints.
+  * Frame building is split into resumable steps with a per-update time budget, so no update ever does more than its
+    slice.
+
+
+
+0.5.6 removes the bake's per-pixel colour search and trims the turning pass.
+
+* **Colours are computed once per material, not per pixel:**
+  * Each material keeps a 32-step lit ramp, the same ramp darkened at seams, and its outline colour.
+  * Each step is matched to the palette the first time it's used, then remembered across every frame that uses it.
+  * The bake is a light per pixel and a table read.
+* **The turning pass:**
+  * The hidden half of the body is skipped.
+  * Bulges are only tested on their rows.
+  * Limbs draw straight onto the canvas with a depth test instead of through scratch canvases.
+  * Each layer's materials are mapped once.
+  * Canvases clear only the rows they use.
+* **Measured on the host,** per frame for one person after their first frame:
+
+  | | 0.5.5 | 0.5.6 |
+  |---|---|---|
+  | Distant frame | 0.29 ms | 0.09 ms |
+  | Near frame | 1.02 ms | 0.31 ms |
+
+  The device has not been measured.
+
+
+
+0.5.5 turns and walks the approved characters, and strips the paper from the screen.
+
+* **People turn to five views:** front, three-quarter, side, three-quarter back and back, mirrored to eight facings
+  (`src/kit_turn.inc`).
+  * The approved painter still draws every part from the front.
+  * Each row of the trunk and the head is wrapped round the body's depth and turned. The back half gets the row's own
+    cloth, or hair, or skin.
+  * The bust, seat, nose and chin give the profile its shape.
+  * In profile, the side of the head is cheek and jaw, with an ear, an eye, a brow and lips set in.
+  * The front view at rest is the approved painter's own frame.
+* **The armature is the approved pose made 3D:**
+  * Legs swing from the hip and fold at the knee. The body rides on the planted foot. Arms swing against the legs.
+  * Limbs are drawn with the approved painter's strokes, radii and materials at their projected joints, each at its own
+    depth.
+  * Held things travel with the hands.
+* **Soft motion, a beat behind the body:**
+  * The bust and a belly bounce on each step.
+  * A long hem swings forward and back with the legs (visible in profile) and side to side with the hips.
+  * Cloaks and long hair trail behind the walk.
+* **In the game:**
+  * Each person tracks which way they face, so the renderer picks the view and mirror from where they face relative to
+    you. Someone standing near you turns to you.
+  * Near-detail frames for the whole walk cycle, in the view you see, are painted ahead of time within 12 m. Until one
+    is ready, the nearest painted pose from the same side stands in.
+  * Nobody fades in within 20 m.
+* **UI:**
+  * Dialogue is edged words over the scene: no box, no paper. The speaker stays in view, with answers along the bottom.
+  * Notices are edged lines, in full.
+  * The compass is a small brass button that appears when you stand still. Tap it to take the compass out; walking puts
+    it away.
+* **Open:**
+  * Profile faces need more refinement.
+  * The device build runs in CI on push and has not been run here.
+
+
 
 0.5.4 rigs everyone. Every character is portable (a recipe of a few bytes: a species is a seed, a person is ~30 bytes
 of parts and materials) and now animatable.

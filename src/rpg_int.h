@@ -154,6 +154,7 @@ struct Actor {
     float swingT, animT, hurtT, deathT, fadeT, actT, calmT;
     float faceX;
     float spd, stride;                // how fast it's going (m/s, smoothed) and where it is in its stride (cycles)
+    float head;                       // the way it faces (radians, world)
     uint32_t seed;
     uint32_t person;                  // folk: their Person id (0: none)
     uint8_t role, quest;              // quest: 1 + the quest run this actor belongs to (a keeper, a claimant...)
@@ -310,7 +311,7 @@ struct Dream {
     char line1[48], line2[48];
 };
 struct Shot { bool on; float x0, y0, x1, y1, t, dur; uint8_t kind; };
-struct Note { char text[34]; float t; };
+struct Note { char text[52]; float t; };
 
 struct Live {
     Save s;
@@ -339,6 +340,7 @@ struct Live {
     float lastTrailX, lastTrailY;
     uint8_t lastMoment;
     float compassA;
+    bool compassOut;                  // you've taken the compass out (it goes back when you walk on)
     float pSwing, pAct, wanderM, ferryM;
     uint8_t spellSel;
     // a delve

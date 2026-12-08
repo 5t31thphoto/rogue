@@ -100,6 +100,12 @@ static void leather(int x0, int y0, int x1, int y1) {
     for (int x = x0 + 4; x <= x1 - 4; x += 4) { P(x, y0 + 3, rgb565(190, 160, 110)); P(x, y1 - 3, rgb565(190, 160, 110)); }   // stitching
     for (int y = y0 + 4; y <= y1 - 4; y += 4) { P(x0 + 3, y, rgb565(190, 160, 110)); P(x1 - 3, y, rgb565(190, 160, 110)); }
 }
+static const uint16_t SUB_EDGE = 0x0841, SUB_TEXT = 0xFFBB;   // (near-black; a warm off-white)
+static void textE(int x, int y, const char* s, uint16_t c) {
+    static const int8_t OFF[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (int i = 0; i < 8; i++) text(x + OFF[i][0], y + OFF[i][1], s, SUB_EDGE);
+    text(x, y, s, c);
+}
 static int wrapText(int x, int y, int cols, int maxLines, int lh, const char* s, uint16_t c) {
     char line[64];
     if (cols > 63) cols = 63;
@@ -116,17 +122,15 @@ static int wrapText(int x, int y, int cols, int maxLines, int lh, const char* s,
 }
 
 // ------------------------------------------------------------------------------------------------ slips of paper
+// what just happened: a line of edged words at the top, sliding in and fading out; no paper
 static void drawNotes() {
-    int y = 6;
+    int y = 5;
     for (int i = 0; i < 3; i++) {
         const Note& n = L->notes[i];
         if (n.t <= 0.f) continue;
-        int w = uiTextWidth(n.text, 1) + 12;
         int slide = n.t > 2.9f ? (int)((n.t - 2.9f) * 120.f) : n.t < 0.35f ? (int)((0.35f - n.t) * 200.f) : 0;
-        int x = 6 - slide;
-        parchment(x, y, x + w, y + 13, (uint32_t)i * 77u);
-        text(x + 6, y + 3, n.text, INK);
-        y += 17;
+        textE(8 - slide, y, n.text, i == 0 ? rgb565(250, 226, 176) : SUB_TEXT);
+        y += 11;
     }
 }
 
@@ -224,7 +228,15 @@ static int compassGoals(Goal* g, int max) {
 static void drawCompass() {
     Goal goals[8];
     int ng = compassGoals(goals, 8);
-    bool want = L->ui == UI_NONE && L->target < 0 && L->stillFor > 0.6f && L->combat < 0;   // (a target's verbs need the corner)
+    const bool still = L->ui == UI_NONE && L->target < 0 && L->stillFor > 0.6f && L->combat < 0;   // (a target's verbs need the corner)
+    if (!still) L->compassOut = false;                                    // walk on and it goes back in your pocket
+    if (still && !L->compassOut && L->compassA <= 0.f) {                  // the button: a small brass case, only while you stand
+        int bx = 302, by = 222;
+        disc(bx, by, 9, BRASS_D); disc(bx, by, 8, BRASS); disc(bx, by, 6, rgb565(240, 228, 196));
+        seg(bx, by, bx + 3, by - 4, INK_RED); seg(bx, by, bx - 3, by + 4, INK);
+        P(bx, by - 9, BRASS_D); P(bx, by - 10, BRASS_D);
+    }
+    bool want = still && L->compassOut;
     L->compassA += (want ? 1.f : -1.f) * L->dt * 3.f;
     L->compassA = L->compassA < 0.f ? 0.f : L->compassA > 1.f ? 1.f : L->compassA;
     if (L->compassA <= 0.f) return;
@@ -349,28 +361,38 @@ static void drawTarget() {
 }
 
 // ------------------------------------------------------------------------------------------------ dialogue
+// what's said, as words over the scene: no box, no paper. Light, warm letters with a dark edge so they read over
+// sky, snow or shadow; the speaker stays in view above them. Your answers sit along the bottom edge.
+static int wrapLines(const char* s, int cols, char out[][64], int maxLines) {
+    int ln = 0;
+    if (cols > 63) cols = 63;
+    while (s && *s && ln < maxLines) {
+        int n = (int)strlen(s), cut = n;
+        if (n > cols) { cut = cols; while (cut > cols / 3 && s[cut] != ' ') cut--; if (s[cut] != ' ') cut = cols; }
+        memcpy(out[ln], s, (size_t)cut); out[ln][cut] = 0;
+        s += cut; while (*s == ' ') s++;
+        ln++;
+    }
+    return ln;
+}
+static int talkRows() { const Talk& t = L->talk; return (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) ? 0 : (t.nOpt + 1) / 2; }
 static void drawTalk() {
     const Talk& t = L->talk;
-    int y0 = 118;
-    parchment(6, y0, 313, 236, 5150u);
-    for (int x = 6; x <= 313; x++) { P(x, y0, INK_SOFT); P(x, 236, INK_SOFT); }
-    int rw = uiTextWidth(t.speaker, 1) + 16;
-    fill(14, y0 - 9, 14 + rw, y0 + 4, rgb565(118, 30, 34));
-    text(22, y0 - 6, t.speaker, rgb565(245, 226, 190));
-    wrapText(16, y0 + 10, 48, t.nOpt > 4 ? 6 : 7, 9, t.text, INK);
-    if (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) { textC(160, 224, "TAP TO CONTINUE", INK_SOFT); return; }
-    // the answers: wax-sealed slips, two to a row
-    for (int i = 0; i < t.nOpt; i++) {
-        int col = i % 2, row = i / 2, rowsN = (t.nOpt + 1) / 2;
-        int x = 10 + col * 152, y = 236 - rowsN * 17 + row * 17;
-        int w = (t.nOpt == 1) ? 298 : 146;
-        fill(x, y, x + w - 1, y + 14, rgb565(66, 44, 30));
-        rect(x, y, x + w - 1, y + 14, BRASS);
-        disc(x + 8, y + 7, 4, INK_RED);
-        char lab[32]; snprintf(lab, sizeof lab, "%s", t.opt[i]);
-        int maxc = (w - 20) / 6;
+    const int rowsN = talkRows(), optTop = 238 - rowsN * 13;
+    char lines[10][64];
+    int n = wrapLines(t.text, 50, lines, 10);
+    int y = (rowsN ? optTop - 4 : 226) - n * 10;
+    textE(10, y - 12, t.speaker, rgb565(236, 190, 120));                 // who's speaking, in their own small colour
+    for (int i = 0; i < n; i++) textE(10, y + i * 10, lines[i], SUB_TEXT);
+    if (!rowsN) return;                                                    // (a tap anywhere goes on)
+    for (int i = 0; i < t.nOpt; i++) {                                     // your answers: two to a row
+        int col = i % 2, row = i / 2;
+        int x = 10 + col * 154, yy = optTop + row * 13 + 2, w = t.nOpt == 1 ? 300 : 148;
+        char lab[40]; snprintf(lab, sizeof lab, "%s", t.opt[i]);
+        int maxc = (w - 12) / 6;
         if ((int)strlen(lab) > maxc && maxc > 3) lab[maxc] = 0;
-        text(x + 16, y + 4, lab, rgb565(245, 230, 200));
+        textE(x, yy, ">", rgb565(214, 120, 90));
+        textE(x + 9, yy, lab, rgb565(250, 226, 176));
     }
 }
 
@@ -944,9 +966,9 @@ bool uiTap(int x, int y) {
         case UI_TALK: {
             const Talk& t = L->talk;
             if (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) { talkChoose(0); return true; }
-            int rowsN = (t.nOpt + 1) / 2, top = 236 - rowsN * 17;
-            if (y >= top) {
-                int row = (y - top) / 17, col = t.nOpt == 1 ? 0 : (x >= 160 ? 1 : 0);
+            int rowsN = talkRows(), top = 238 - rowsN * 13;
+            if (y >= top - 2) {
+                int row = (y - top + 2) / 13, col = t.nOpt == 1 ? 0 : (x >= 160 ? 1 : 0);
                 int i = row * 2 + col;
                 if (i >= 0 && i < t.nOpt) talkChoose(i);
             }
@@ -955,6 +977,10 @@ bool uiTap(int x, int y) {
         case UI_TRADE: tradeTap(x, y); return true;
         case UI_JOURNAL: if (L->dragged) { L->dragged = false; return true; } journalTap(x, y); return true;
         default: break;
+    }
+    if (L->ui == UI_NONE && L->target < 0 && L->combat < 0 && L->stillFor > 0.6f) {   // the compass's button, or the compass itself
+        if (!L->compassOut && (x - 302) * (x - 302) + (y - 222) * (y - 222) <= 14 * 14) { L->compassOut = true; hx::fishTick(0.12f); return true; }
+        if (L->compassOut && L->compassA > 0.5f && (x - 274) * (x - 274) + (y - 194) * (y - 194) <= 40 * 40) { L->compassOut = false; hx::fishTick(0.12f); return true; }
     }
     for (int i = 0; i < L->nChips; i++) {
         const Chip& c = L->chips[i];
@@ -1020,6 +1046,7 @@ void uiDraw(uint16_t* ov, bool allowed) {
         sig = h32(sig, (uint32_t)L->s.nKnown * 977u + L->s.sflags + (uint32_t)L->spellSel * 31u + (uint32_t)L->dream.picked * 7u + (uint32_t)L->s.rises);
         if (L->ui == UI_TALK || L->ui == UI_TRADE) for (int i = 0; i < 3; i++) sig = h32(sig, L->notes[i].t > 0.f ? (uint32_t)(L->notes[i].t * 8.f) + 1u : 0u);
         if (L->ui == UI_DREAM) sig = h32(sig, (uint32_t)(L->dream.t * 4.f));
+        sig = h32(sig, (L->compassOut ? 7u : 0u) + (L->stillFor > 0.6f ? 13u : 0u));
         sig = h32(sig, hash32((uint32_t)(s_bagSel + 1) * 131u + (uint32_t)s_gearOff * 7u + (s_selling ? 977u : 0u) + (uint32_t)L->s.draughts[1] * 31u + s_boughtMask));
         for (int i = 0; i < BAG_N; i++) { const Gear& g = L->s.bag[i]; sig = h32(sig, (uint32_t)g.base | (uint32_t)g.mat << 8 | (uint32_t)g.aff << 16 | (uint32_t)g.seed << 20); }
         if (L->ui == UI_JOURNAL && L->page == PG_MAP) sig = h32(sig, (uint32_t)(L->yaw * 20.f) ^ (uint32_t)(L->s.px * 2.f) ^ (uint32_t)(L->s.py * 2.f) << 8);

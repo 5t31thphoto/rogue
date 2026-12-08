@@ -62,6 +62,8 @@ int spawnActor(uint8_t kind, float x, float y, int site, uint32_t seed) {
     }
     Actor& a = L->actors[slot];
     memset(&a, 0, sizeof a);
+    a.head = (float)(seed & 1023u) * (6.2832f / 1024.f);           // which way it was facing when you came
+    { float ddx = x - L->s.px, ddy = y - L->s.py; if (ddx * ddx + ddy * ddy < 20.f * 20.f) a.fadeT = 1.f; }   // near you, it's simply there (only the far edge fades in)
     a.on = true; a.kind = kind; a.site = (int8_t)site; a.seed = seed;
     a.x = a.homeX = x; a.y = a.homeY = y;
     const KindDef& k = KINDS[kind];
@@ -481,7 +483,7 @@ void actorsTick(float dt) {
             int sp = a.species;
             if (sp >= 0 && sp < 48 && d < 22.f && !(s.seenSp[sp >> 5] & (1u << (sp & 31)))) {   // a new kind of creature: the journal keeps it
                 s.seenSp[sp >> 5] |= 1u << (sp & 31);
-                note("NEW: %.24s", speciesName(sp));
+                note("NEW: %.44s", speciesName(sp));
                 practice(SK_BEASTLORE, 4.f);
                 dirty();
             }
@@ -539,6 +541,9 @@ void actorsTick(float dt) {
             a.spd += (v - a.spd) * fminf(1.f, dt * 8.f);
             float len = a.spd > 2.6f ? 2.4f : 1.3f;                 // a running stride is longer
             a.stride += moved / len; if (a.stride > 1000.f) a.stride -= 1000.f;
+            if (moved > 1e-4f) a.head = atan2f(vy, vx);            // facing the way it goes
+            else if (d < 6.f && (L->target == i || (L->ui == UI_TALK && L->talk.who == i) || !k.foe))
+                a.head = atan2f(s.py - a.y, s.px - a.x);           // standing near you: it turns to you
         }
         float lat = vx * rx + vy * ry;
         if (fabsf(lat) > 1e-4f) a.faceX = lat > 0.f ? 1.f : -1.f;
@@ -850,11 +855,30 @@ int rpgActorViews(ActorView* out, int max) {
         v.alpha = al;
         v.flash = a.hurtT > 0.f ? 1.f : 0.f;
         v.targeted = L->target == i;
-        // a person's frame: walking if they're going somewhere (painted ahead; until it's ready, they stand), else standing or the gesture
-        uint8_t pf = v.frame == act ? 1 : 0;
-        if (a.spd > 0.12f && a.deathT <= 0.f) pf = kit::walkFrame(a.stride);
+        // a person's frame: which way they face from here (one of five views, mirrored for the other side) and their
+        // pose (walking if they're going somewhere, else standing or the gesture). Painted ahead; until it's ready, the
+        // front standing frame stands in.
+        uint8_t pose = v.frame == act ? 1 : 0;
+        if (a.spd > 0.12f && a.deathT <= 0.f) pose = kit::walkFrame(a.stride);
+        uint8_t view = 0;
+        {
+            float toYou = atan2f(L->s.py - a.y, L->s.px - a.x), rel = a.head - toYou;
+            while (rel > 3.14159f) rel -= 6.28318f; while (rel < -3.14159f) rel += 6.28318f;
+            view = (uint8_t)fminf(4.f, floorf(fabsf(rel) / 0.7854f + 0.5f));
+            const float rx = -sinf(L->yaw), ry = cosf(L->yaw);
+            if (a.hasLook || namedKit(a.kind) >= 0) {
+                if (view >= 1 && view <= 3) v.flip = (cosf(a.head) * rx + sinf(a.head) * ry) > 0.f;   // the painted turns face screen-left
+                else v.flip = false;
+            }
+        }
+        uint8_t pf = kit::frameOf(view, pose);
         const uint32_t pkey = a.person ? a.person : a.seed;
-        if (a.hasLook && pf >= 2 && !kit::figureReady(pkey, a.look, pf)) { kit::warmFrame(pkey, a.look, pf); pf = 0; }
+        if (a.hasLook && pf != 0 && !kit::figureReady(pkey, a.look, pf)) {
+            kit::warmFrame(pkey, a.look, pf);
+            uint8_t alt = kit::frameOf(view, 0);                       // the same view standing, if that's ready; else the front
+            pf = kit::figureReady(pkey, a.look, alt) ? alt : (pose == 1 && view == 0 ? 1 : 0);
+            if (!kit::figureReady(pkey, a.look, alt)) kit::warmFrame(pkey, a.look, alt);
+        }
         v.art = a.hasLook ? kit::figure(pkey, a.look, pf) : nullptr;
         v.artHi = nullptr;
         if (a.kind == AK_BEAST) {
@@ -880,9 +904,25 @@ int rpgActorViews(ActorView* out, int max) {
             if (a.hasLook) rr = &a.look;
             else { int nk = namedKit(a.kind); if (nk >= 0) { nr = kit::named((uint8_t)nk); rr = &nr; key = 0x4E00u + nk; } }
             if (rr) {
-                uint8_t hf = v.frame == act ? 1 : 0;
-                if (a.spd > 0.12f && a.deathT <= 0.f) { hf = kit::walkFrame(a.stride); if (!kit::figureReady(key, *rr, hf, true)) { if (d2 < 9.f * 9.f) kit::warmFrame(key, *rr, hf, true); hf = 0; } }
-                if (d2 < 6.5f * 6.5f) v.artHi = kit::figureReady(key, *rr, hf, true) || d2 < 3.5f * 3.5f ? kit::figure(key, *rr, hf, true) : nullptr;
+                uint8_t hf = kit::frameOf(view, pose);
+                // near frames are painted before they're needed: within 12 m, the whole cycle in the view they're seen from
+                if (d2 < 12.f * 12.f) {
+                    kit::warmFrame(key, *rr, hf, true);
+                    if (pose >= 2) for (uint8_t q = 2; q < 10; q++) kit::warmFrame(key, *rr, kit::frameOf(view, q), true);
+                    else kit::warmFrame(key, *rr, kit::frameOf(view, 0), true);
+                }
+                if (d2 < 6.5f * 6.5f) {
+                    if (kit::figureReady(key, *rr, hf, true)) v.artHi = kit::figure(key, *rr, hf, true);
+                    else {                                             // not painted yet: the nearest painted pose from the same side
+                        for (int dq = 1; dq < 8 && !v.artHi; dq++) {
+                            uint8_t q = pose >= 2 ? (uint8_t)(2 + ((pose - 2 + 8 - dq) & 7)) : 0;
+                            if (kit::figureReady(key, *rr, kit::frameOf(view, q), true)) v.artHi = kit::figure(key, *rr, kit::frameOf(view, q), true);
+                            if (pose < 2) break;
+                        }
+                        if (!v.artHi && kit::figureReady(key, *rr, kit::frameOf(view, 0), true)) v.artHi = kit::figure(key, *rr, kit::frameOf(view, 0), true);
+                        if (!v.artHi && d2 < 4.5f * 4.5f) v.artHi = kit::figure(key, *rr, hf, true);   // close enough to need it now: paint it now
+                    }
+                }
                 if (d2 < 9.f * 9.f && !v.artHi) kit::warm(key, *rr, true);
             }
         }

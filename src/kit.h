@@ -98,7 +98,11 @@ const ActorFrame* figure(uint32_t key, const Recipe& r, uint8_t frame, bool hi =
 void warm(uint32_t key, const Recipe& r, bool hi = false);
 bool figureReady(uint32_t key, const Recipe& r, uint8_t frame, bool hi = false);
 void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi = false);
-uint8_t walkFrame(float stride);                       // which walk frame, from a stride (cycles)
+uint8_t walkFrame(float stride);                       // which walk pose (2..9), from a stride (cycles)
+// frame bytes: view * 16 + pose. views: 0 front, 1 three-quarter, 2 side (facing screen-left), 3 three-quarter back, 4 back.
+// poses: 0 standing, 1 the gesture, 2..9 the walk, 10 breathing out.
+inline uint8_t frameOf(uint8_t view, uint8_t pose) { return (uint8_t)(view * 16 + pose); }
+void setSculpted(bool on);                             // (the flat front-only painter, for comparison)
 void pump();
 
 // a person, dressed by their role and temperament (roles and traits are rpg's RO_* and TR_* values)
