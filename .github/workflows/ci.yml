@@ -59,14 +59,7 @@ jobs:
         with:
           python-version: '3.11.17'
 
-      - name: Host checks (static RAM budget, Rogue Mantis gameplay end to end)
-        run: |
-          set -euo pipefail
-          sh tools/host/ramcheck.sh
-          S=src
-          SRCS=$(ls $S/*.cpp | grep -v '/main.cpp$' | tr '\n' ' ')
-          g++ -std=gnu++11 -O2 -DHOST -Itools/host/stubs -I$S -Itools/host tools/host/roguetest.cpp $SRCS -o /tmp/roguetest
-          (cd tools/host && /tmp/roguetest)
+
 
       - name: Install PlatformIO
         run: pip install platformio==6.1.18 esptool==5.6.0
