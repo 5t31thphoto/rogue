@@ -53,7 +53,7 @@ int spawnActor(uint8_t kind, float x, float y, int site, uint32_t seed) {
         float far = 0.f;
         for (int i = 0; i < MAX_ACTORS; i++) {
             const Actor& a = L->actors[i];
-            if (a.aggro || i == L->combat || (L->ui == UI_TALK && L->talk.who == i)) continue;
+            if (a.aggro || a.follows || i == L->combat || (L->ui == UI_TALK && L->talk.who == i)) continue;
             float d = distTo(a.x, a.y);
             if (d > far) { far = d; slot = i; }
         }
@@ -165,6 +165,7 @@ static void placePerson(const Site& st, int si, int slot, float ox, float oy) {
     Person p = personAt(st.seed, st.kind, st.x, st.y, slot);
     PersonMem* m = personMemById(p.id);
     if (m && (m->flags & PM_DEAD)) return;
+    if (L->s.fol.on && L->s.fol.person == p.id) return;              // (walking with you: not at home)
     float o = frand01(st.seed) * kTau, co = cosf(o), so = sinf(o);
     int k = spawnActor(ROLES[p.role].look, st.x + ox * co - oy * so, st.y + ox * so + oy * co, si, p.id);
     if (k < 0) return;
@@ -459,6 +460,7 @@ void actorsTick(float dt) {
     }
     wanderers(dt);
     ferry(dt);
+    followUpdate(dt);                                        // the one walking with you: here, or on their way
     for (int i = 0; i < 4; i++) if (L->shots[i].on && (L->shots[i].t += dt) > L->shots[i].dur) L->shots[i].on = false;
     if (L->pAct > 0.f) L->pAct -= dt;
 
@@ -478,8 +480,8 @@ void actorsTick(float dt) {
         }
         if (a.deathT > 0.f) { a.deathT += dt; if (a.deathT > 1.2f) despawnActor(i); continue; }
         float dx = s.px - a.x, dy = s.py - a.y, d = sqrtf(dx * dx + dy * dy);
-        if (d > 75.f && i != L->combat) { despawnActor(i); continue; }
-        if (a.kind == AK_BEAST) {
+        if (d > 75.f && i != L->combat && !a.follows) { despawnActor(i); continue; }
+        if (a.kind == AK_BEAST && !a.follows) {
             int sp = a.species;
             if (sp >= 0 && sp < 48 && d < 22.f && !(s.seenSp[sp >> 5] & (1u << (sp & 31)))) {   // a new kind of creature: the journal keeps it
                 s.seenSp[sp >> 5] |= 1u << (sp & 31);
@@ -515,7 +517,8 @@ void actorsTick(float dt) {
         if (a.aggro && d > 30.f) { a.aggro = false; if (L->combat == i) L->combat = -1; }
         // moving
         float vx = 0.f, vy = 0.f;
-        if (a.aggro && a.hostile && L->ui != UI_TALK) {
+        if (a.follows) followStep(a, dt, vx, vy);                 // walking with you
+        else if (a.aggro && a.hostile && L->ui != UI_TALK) {
             float want = k.reach > 4.f ? k.reach * 0.75f : k.reach * 0.85f;   // melee foes hold just inside their reach
             if (d > want && d > 0.01f) { float sp = k.speed * dt; if (sp > d - want) sp = d - want; vx = dx / d * sp; vy = dy / d * sp; }
             else if (k.reach > 4.f && d < want * 0.6f && d > 0.01f) { vx = -dx / d * k.speed * 0.5f * dt; vy = -dy / d * k.speed * 0.5f * dt; }
@@ -565,6 +568,26 @@ void actorsTick(float dt) {
 }
 
 // ------------------------------------------------------------------------------------------------ targeting
+// the person or creature under a finger, or -1 (the same hit test as targeting, which this doesn't touch)
+int actorUnder(int x, int y) {
+    float best = 1e9f; int pick = -1;
+    for (int i = 0; i < MAX_ACTORS; i++) {
+        const Actor& a = L->actors[i];
+        if (!a.on || a.deathT > 0.f) continue;
+        const KindDef& k = kindOf(a);
+        const float rx = a.x - L->s.px, ry = a.y - L->s.py;
+        float sx, by, ty;
+        if (!renderProject(rx, ry, k.height + (k.flies ? 1.2f : 0.f), sx, by, ty)) continue;
+        float cx = sx * 2.f, cy = (by + ty), hh = (by - ty);
+        float hw = fmaxf(hh * (k.side ? 0.6f : 0.3f), 10.f);
+        float dd = fmaxf(fabsf(x - cx) - hw, 0.f) + fmaxf(fabsf(y - cy) - hh, 0.f);
+        if (dd > 8.f) continue;
+        float score = dd + sqrtf(rx * rx + ry * ry) * 0.25f;
+        if (score < best) { best = score; pick = i; }
+    }
+    return pick;
+}
+
 void targetPick(int x, int y) {
     float best = 1e9f; int pick = -1;
     auto consider = [&](int id, float rx, float ry, float hgt, float halfW) {
@@ -616,6 +639,7 @@ void buildChips() {
         float d = distTo(a.x, a.y);
         float reach = weapon().reach;
         if (a.kind == AK_STAG) { add(V_WATCH, "WATCH", V, 16.f, d, nullptr); return; }
+        if (a.follows) { add(V_GREET, "TALK", G, 6.5f, d, nullptr); return; }   // the one walking with you: a word on the road
         if (a.kind == AK_BEAST && !a.hostile) {                // the wild: study it, hunt it, or (the folk) greet it
             uint8_t n = speciesNiche(a.species);
             add(V_WATCH, "WATCH", B, 14.f, d, nullptr);
@@ -732,6 +756,7 @@ void runVerb(uint8_t v) {
                 rpgSave();
                 return;
             case V_ATTACK:
+                if (a.follows) partWays();                         // (turning on them ends it)
                 if (a.kind == AK_KNIGHT) s.sflags |= 1u << SF_KNIGHT_DUEL;
                 else if (a.kind == AK_BEAST && speciesNiche(a.species) != 4) {
                     const KindDef& bk = kindOf(a);
@@ -873,13 +898,15 @@ int rpgActorViews(ActorView* out, int max) {
         }
         uint8_t pf = kit::frameOf(view, pose);
         const uint32_t pkey = a.person ? a.person : a.seed;
-        if (a.hasLook && pf != 0 && !kit::figureReady(pkey, a.look, pf)) {
+        bool shown = true;
+        if (a.hasLook && !kit::figureReady(pkey, a.look, pf)) {         // (nothing is painted on the spot during play: it's queued)
             kit::warmFrame(pkey, a.look, pf);
-            uint8_t alt = kit::frameOf(view, 0);                       // the same view standing, if that's ready; else the front
-            pf = kit::figureReady(pkey, a.look, alt) ? alt : (pose == 1 && view == 0 ? 1 : 0);
-            if (!kit::figureReady(pkey, a.look, alt)) kit::warmFrame(pkey, a.look, alt);
+            uint8_t alt = kit::frameOf(view, 0);                       // the same side standing, if that's ready; else the front
+            if (kit::figureReady(pkey, a.look, alt)) pf = alt;
+            else { kit::warmFrame(pkey, a.look, alt); kit::warmFrame(pkey, a.look, 0); pf = 0; shown = kit::figureReady(pkey, a.look, 0); }
         }
-        v.art = a.hasLook ? kit::figure(pkey, a.look, pf) : nullptr;
+        v.art = a.hasLook && shown ? kit::figure(pkey, a.look, pf) : nullptr;
+        if (a.hasLook && !shown) v.alpha = 0.f;                         // not built yet: not seen yet (never a stand-in)
         v.artHi = nullptr;
         if (a.kind == AK_BEAST) {
             // which clip, and where in it: from what the animal is doing
@@ -892,10 +919,11 @@ int rpgActorViews(ActorView* out, int max) {
             // painted frames come from the cache; one not yet painted is queued, and the standing frame stands in
             const bool nearby = v.x * v.x + v.y * v.y < 7.f * 7.f;
             v.art = beastFrameA(a.species, clip, fi, false, false);
-            if (!v.art) v.art = beastFrameA(a.species, CL_STAND, 0, false, true);
+            if (!v.art) v.art = beastFrameA(a.species, CL_STAND, 0, false, false);
+            if (!v.art) v.alpha = 0.f;                                   // not built yet: not seen yet
             if (nearby) {
                 v.artHi = beastFrameA(a.species, clip, fi, true, false);
-                if (!v.artHi) v.artHi = beastFrameA(a.species, CL_STAND, 0, true, true);
+                if (!v.artHi) v.artHi = beastFrameA(a.species, CL_STAND, 0, true, false);
             }
         }
         {   // within a few paces: the near frame (named people included: they're recipes too)
@@ -920,7 +948,6 @@ int rpgActorViews(ActorView* out, int max) {
                             if (pose < 2) break;
                         }
                         if (!v.artHi && kit::figureReady(key, *rr, kit::frameOf(view, 0), true)) v.artHi = kit::figure(key, *rr, kit::frameOf(view, 0), true);
-                        if (!v.artHi && d2 < 4.5f * 4.5f) v.artHi = kit::figure(key, *rr, hf, true);   // close enough to need it now: paint it now
                     }
                 }
                 if (d2 < 9.f * 9.f && !v.artHi) kit::warm(key, *rr, true);

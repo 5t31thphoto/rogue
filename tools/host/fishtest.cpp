@@ -6,6 +6,7 @@
 #include "../../src/jar.h"
 #include <sys/stat.h>
 #include "../../src/journey.h"
+#include "../../src/field.h"
 using namespace mantis;
 static int fails = 0;
 static bool validMG(const char* path) {
@@ -19,6 +20,15 @@ static void check(bool ok, const char* what) { printf("  %-56s %s\n", what, ok ?
 static float g_waterYaw = 0.f;
 static void aim() { setYaw(g_waterYaw); currentYaw = g_waterYaw; frame(0, 0); }
 static void tap() { M5.Touch.down = true; frame(0.f, 0.f); M5.Touch.down = false; frame(0.f, 0.f); }
+// a cast: the cast goes where you face, wherever the finger lands, so tap clear of any deer that's walked up to you
+// (a tap on a deer pets it)
+static void castTap() {
+  float worst = 0.f;
+  for (int q = 0; q < CRIT_N; q++) { const FieldCritter& c = fieldCritters()[q]; if (c.on && c.kind == CR_DEER) { float r = remainderf(atan2f(c.y, c.x) - currentYaw, 6.2831853f); if (fabsf(r) > fabsf(worst) || worst == 0.f) worst = r; } }
+  M5.Touch.x = worst > 0.f ? 20 : worst < 0.f ? 300 : 160;
+  tap();
+  M5.Touch.x = 160;
+}
 static bool faceWater() {                            // stand just short of a lake and face it
   for (float D = 300.f; D < 60000.f; D += 25.f) {
     if (biomeAt(D).snow > 0.5f || biomeAt(D).ocean > 0.5f) continue;
@@ -76,7 +86,7 @@ int main() {
   if (end == FS_LANDED) snprintf(lastLanded, sizeof lastLanded, "%s", fishingSpec().name);
   for (int n = 0; n < 6; n++) {                               // more fights, watching where the fish goes
     for (int i = 0; i < 260; i++) frame(0, 0);
-    aim(); tap(); for (int i = 0; i < 40; i++) frame(0, 0);
+    aim(); castTap(); for (int i = 0; i < 40; i++) frame(0, 0);
     if (fishingView().state != FS_WAIT) continue;
     fishingForceBite(); frame(0, 0); g_flickDps = 260.f; frame(0, 0);
     int t = 0; if (fightOnce(t) == FS_LANDED) snprintf(lastLanded, sizeof lastLanded, "%s", fishingSpec().name);
@@ -110,21 +120,21 @@ int main() {
     check(caught && after == before + 1, "tapping it catches it");
     printf("  (caught a %s)\n", baitName(kind));
     check(baitSelected() == kind, "the first bait goes straight on the hook");
-    aim(); tap(); for (int i = 0; i < 40; i++) frame(0, 0);
+    aim(); castTap(); for (int i = 0; i < 40; i++) frame(0, 0);
     fishingForceBite(); frame(0, 0); g_flickDps = 260.f; frame(0, 0);
     check(baitCount(kind) == 0 && baitSelected() < 0, "setting the hook uses the bait");
     int t2 = 0; fightOnce(t2);
     for (int i = 0; i < 260; i++) frame(0, 0);
   }
   // slow drift must not put the rod away (the view creeping 60 degrees over half a minute)
-  aim(); tap(); for (int i = 0; i < 40; i++) frame(0, 0);
+  aim(); castTap(); for (int i = 0; i < 40; i++) frame(0, 0);
   for (int i = 0; i < 900 && fishingActive(); i++) frame(0.f, 2.f);
   check(fishingActive(), "slow drift doesn't put the rod away (only turning away does)");
   bugsInit();                                       // (a bug that wandered under the finger would take the tap)
   if (fishingActive()) { tap(); for (int i = 0; i < 60; i++) frame(0, 0); }
   // missing the bite, and turning away
   bugsInit();
-  aim(); tap(); for (int i = 0; i < 40; i++) frame(0, 0);
+  aim(); castTap(); for (int i = 0; i < 40; i++) frame(0, 0);
   fishingForceBite(); frame(0, 0);
   bool bit = fishingView().biting, gotAway = false, stillFishing = true;
   for (int i = 0; i < 60; i++) {                     // don't strike: the bite should end on its own, rod still out

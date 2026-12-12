@@ -40,8 +40,6 @@ static int touchX0 = 0, touchY0 = 0;
 static bool longFired = false;
 static uint32_t muteIconAt = 0;
 static bool tapPending = false;
-static bool aligning = false;
-static int alignLastX = 0;
 static int tapX = 0, tapY = 0;
 static uint8_t prevFishState = 0;
 static uint32_t landedAt = 0;
@@ -73,21 +71,12 @@ static void serviceTouch() {
     uint32_t now = millis();
     mantis::rpgTouch(td.isPressed(), td.x, td.y);              // the journal's map pans under a finger
     const bool rpgHeld = mantis::rpgCapturesTouch();
-    if (td.wasPressed()) { touchDown = now; touchX0 = td.x; touchY0 = td.y; longFired = false; aligning = false; }
-    if (td.isPressed() && aligning) {
-        int dx = td.x - alignLastX;
-        alignLastX = td.x;
-        if (dx) mantis::controlsAlign(-(dx * 0.5f) * mantis::renderFov() / 160.f);
-    }
+    if (td.wasPressed()) { touchDown = now; touchX0 = td.x; touchY0 = td.y; longFired = false; }
     else if (td.isPressed() && touchDown) {
-        bool canAlign = touchY0 < 240 && !rpgHeld && !mantis::wallActive() && !mantis::jarActive() && mantis::fishingView().state != mantis::FS_FIGHT && !longFired;
-        if (canAlign && abs(td.x - touchX0) > 12 && abs(td.x - touchX0) > abs(td.y - touchY0)) {   // a sideways drag: aligning the world
-            aligning = true; alignLastX = td.x; touchDown = 0;
-            mantis::controlsAlign(-((td.x - touchX0) * 0.5f) * mantis::renderFov() / 160.f);
-        }
-        else if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;          // a drag, not a hold
+        if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;          // a drag, not a hold
         else if (!longFired && !rpgHeld && now - touchDown > 650) {
             longFired = true;
+            if (touchY0 < 240 && !mantis::wallActive() && !mantis::jarActive() && mantis::rpgHold(touchX0, touchY0)) return;   // held on someone: a follower (not the mute)
             bool m = !mantis::audioMuted();
             mantis::audioSetMuted(m);
             saveMute(m);
@@ -96,7 +85,6 @@ static void serviceTouch() {
         }
     }
     if (td.wasReleased()) {
-        if (aligning) { aligning = false; mantis::controlsAlignDone(); hx::fishTick(0.3f); }   // the correction teaches the drift tracker
         if (touchDown && !longFired && now - touchDown < 350 && touchY0 < 240) { tapPending = true; tapX = touchX0; tapY = touchY0; }   // a short tap on the screen
         touchDown = 0;
     }
@@ -209,16 +197,17 @@ void loop() {
 
     float want = currentSpeed > 0.02f ? currentSpeed * dt * 9.0f * mantis::rpgWalkScale() : 0.f;
     bool bumped = false;
-    float moved = 0.f;
+    float moved = 0.f, stepX = 0.f, stepY = 0.f;
     for (float left = want; left > 1e-5f;) {                  // in steps of at most 10 cm: the same walk meets things the same way at any frame rate
         float st = fminf(left, 0.1f);
         bool b = false;
         float m = mantis::fieldStep(currentYaw, st, totalDistance + moved, &b);
+        { float ex, ey; mantis::fieldLastStep(ex, ey); stepX += ex; stepY += ey; }
         moved += m; bumped |= b; left -= st;
         if (b && m < st * 0.35f) break;                       // stopped dead against something: no further this frame
     }
     totalDistance += moved;
-    mantis::rpgMove(currentYaw, moved);           // Rogue Mantis: where you are in absolute terms
+    mantis::rpgMove(stepX, stepY);                // Rogue Mantis: where you are in absolute terms (the step as taken, slides included)
     mantis::journeyUpdate(totalDistance, currentYaw, moved);
     bool stopped = bumped && moved < want * 0.35f;
     if (stopped && !wasBumped) { hx::bump(); mantis::sfxBump(bumpKind()); }
@@ -257,7 +246,7 @@ void loop() {
         else if (mantis::fishingActive() && !mantis::rpgCapturesTouch()) mantis::fishingTap(currentYaw, totalDistance);   // the rod is out: taps are for the line
         else if (mantis::rpgTap(tapX, tapY)) {}                // a page, a person, a place, a verb
         else if (mantis::bugsTryCatch(tapX, tapY)) mantis::rpgNoteBug();
-        else if (!mantis::fishingActive() && mantis::g_scene.stillFor > 3.f && mantis::fieldTryPet()) { hx::fishTick(0.25f); hx::fishTick(0.15f); mantis::rpgNotePet(); }
+        else if (!mantis::fishingActive() && mantis::g_scene.stillFor > 3.f && mantis::fieldTryPet((tapX - 160) * (mantis::renderFov() / 320.f))) { hx::fishTick(0.25f); hx::fishTick(0.15f); mantis::rpgNotePet(); }
         else if (!mantis::rpgInCombat()) mantis::fishingTap(currentYaw, totalDistance);
     }
 
@@ -313,7 +302,6 @@ void loop() {
     lastAwe = sc.awe;
     hx::update(dt);
 
-    mantis::renderSetAlign(aligning, mantis::controlsDragSum());
     if (mantis::jarActive()) mantis::jarUpdate(dt);                 // the jar covers the screen: the world isn't redrawn behind it
     else mantis::renderFrame(currentYaw, totalDistance, walkSpeed, t);
     if (muteIconAt) {                                       // the icon shows for a moment, then fades

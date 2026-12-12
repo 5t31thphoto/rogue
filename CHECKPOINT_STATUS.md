@@ -1,4 +1,54 @@
-# Rogue Mantis: checkpoint 0.5.7 status
+# Rogue Mantis: checkpoint 0.5.8 status
+
+0.5.8 fixes the controls and fishing, adds a follower, makes bugs easier to spot, and builds every frame in small parts.
+
+* **Controls: back to the 1:1 camera.** `src/sim.cpp` is MantisPlanet v27's sensor path again:
+  * One IMU sample a frame, over the real time since the last one.
+  * v27's bias learning: while truly still, and a slow fold-out of the leftover in the hand.
+  * Removed: the FIFO burst reads, the window/temperature bias tables, the learned "drift rate" that was added to the
+    heading, and drag-the-screen alignment with its grid. Nothing is added to your heading any more.
+  * Kept from later: the same ease at any frame rate (the filters are v27's, scaled by time, identical at 30 fps).
+  * A real turn is 1:1 (30, 90 and 200 deg/s all land within 1 deg; `driftbench`).
+* **Fishing.**
+  * The hook-set flick and the reel tilt read the restored sensor path.
+  * A tap to cast was going to petting a deer whenever one stood near you. Petting now needs the tap to land on the deer.
+  * The fishing test passes end to end again: cast, bite, hook, fight, land, bait, a missed strike, stow.
+* **Walking.** Sliding along an obstacle now moves your map position the way you actually went (`fieldLastStep`).
+  Pinned site pieces (a hearth's log seat, huts, wells) could creep into you before.
+* **A follower:** one person, or a creature you've calmed. `src/rpg_follow.cpp`.
+  * **Press and hold on them** and they walk with you; a short note says so. Hold on someone else and the first goes
+    their own way. A creature comes once it's calm with you (WATCH it).
+  * A hold on any person or creature never mutes, even when it does nothing. Only a hold on empty world mutes.
+  * **Tap your follower:** one chip, TALK. A few words on the road, HOW ARE YOU FARING? (their temper, the hour, your
+    wounds), TELL ME ABOUT YOURSELF, and LET'S PART WAYS, with a goodbye. A creature has LET IT GO. Ordinary talk and
+    chips for everyone else are unchanged.
+  * They keep a few steps behind as you walk, so they're there when you turn round. Stand still a couple of seconds and
+    they come up beside you, into view.
+  * Wherever you travel or load, they catch up behind you a moment later. They're kept in the save (version 8; a
+    version 7 save loads as-is, with no one following).
+  * Fixed on the way: reopening a conversation with the same speaker blanked their name ("NOT TODAY..." after ANY WORK?).
+* **Bugs.**
+  * Drawn twice the size with a dark rim, so they read on grass, water or sky.
+  * A small star glints above each one every 1.9 s.
+  * The tap catches within a fingertip's width (30 px, was 18).
+* **Building frames in small parts, budgeted per frame:**
+  * People: the pieces in 11 steps; a frame in 11 stages (the trunk in quarters, the head in halves); the bake in row
+    bands that stop after 24 new colours.
+  * Creatures: the drawing, then the carving a band of rows at a time, then the drawing past the carving, then the bake
+    in bands. Every part lays down exactly what one go would have: 320 people frames and 288 creature frames,
+    identical.
+  * The creature sculpt streams through a three-row height buffer: 4.6 KB, where it used to clear 196 KB of PSRAM
+    every frame. Same pixels; instructions down 43%, memory misses down 95%.
+  * Far people are made from far-scale pieces: cleaner at that size.
+  * The slice comes from the frame itself: a fifth of the world's measured frame time, 0.8 to 5 ms, and the floor after
+    a heavy frame. People and creatures take turns going first. Nobody is painted on the spot: someone not yet built
+    simply isn't seen until their first frame is ready.
+  * Fixed on the way: two materials could share a colour ramp and bleed into each other (an apron took a shirt's
+    colour, for one).
+* **Profile (host, ESP32-shaped cache model).**
+  * The world render (ground, roads, trees, sky) is about 90% of every frame; the noise inside it is about 40% of all
+    instructions. It's MantisPlanet's own and already tuned.
+  * The largest single build part is now about 50 us on the host, where a whole frame used to take 0.8 ms.
 
 0.5.7 builds people from pieces drawn once.
 

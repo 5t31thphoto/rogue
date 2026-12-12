@@ -8,6 +8,7 @@
 // a cave, walked into and out of; the SD save; and a fall that wakes you by the tower in a new world, carrying only what
 // you knew, with your glimmer waiting on the map.
 #include "harness_core.inc"
+#include "../../src/bugs.h"
 #include "../../src/rpg_int.h"
 #include "../../src/render.h"
 using namespace mantis;
@@ -551,6 +552,111 @@ int main(int argc, char** argv) {
   standAt(L->s.shadeX + 1.f, L->s.shadeY, 0.f); settle(10);
   check(L->s.glimmer >= g && L->s.shadeGlimmer == 0, "walk back to where you fell and take it up again");
   (void)activeQuests;
+
+  // ---------------------------------------------------------------- a follower
+  {
+    // a press held on someone, where they stand on the screen (turn to them first)
+    auto holdOn = [&](int i) -> bool {
+      const Actor& a = L->actors[i];
+      face(a.x, a.y);
+      const KindDef& k = kindOf(a);
+      float sx, by, ty;
+      if (!renderProject(a.x - L->s.px, a.y - L->s.py, k.height, sx, by, ty)) return false;
+      return rpgHold((int)(sx * 2.f), (int)(by + ty));
+    };
+    Site fv;
+    check(findSite(ST_VILLAGE, 40.f, 600.f, 777u, fv), "follower: a village to find someone in");
+    standAt(fv.x - 6.f, fv.y + 2.f, 0.f); settle(40);
+    int who = -1, who2 = -1;
+    for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && canFollow(L->actors[i])) { if (who < 0) who = i; else if (who2 < 0) who2 = i; }
+    check(who >= 0 && who2 >= 0, "follower: villagers who'd walk with you");
+    if (who >= 0 && who2 >= 0) {
+      const uint32_t p1 = L->actors[who].person, p2 = L->actors[who2].person;
+      L->target = -1; buildChips();
+      check(L->nChips == 0, "follower: nothing added to targeting or talk");
+      check(!rpgHold(160, 20), "follower: a hold on empty sky isn't for anyone (it still mutes)");
+      { int foe = -1; for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && !canFollow(L->actors[i])) foe = i;
+        if (foe >= 0) { int was2 = followerSlot(); check(holdOn(foe) && followerSlot() == was2, "follower: a hold on someone who won't come does nothing (and doesn't mute)"); } }
+      check(holdOn(who) && followerSlot() == who && L->s.fol.on && L->s.fol.person == p1, "follower: press and hold on someone and they walk with you");
+      // walk away from the village: they keep up, a few steps behind
+      face(fv.x - 200.f, fv.y + 2.f);
+      int walkingFrames = 0, behindFrames = 0; float worstD = 0.f;
+      for (int i = 0; i < 300; i++) {
+        frame(0.7f, 0.f);
+        const int f = followerSlot();
+        if (i < 60 || L->walkSpeed < 0.3f || f < 0) continue;             // (judged while you're actually walking)
+        walkingFrames++;
+        const float fx = cosf(L->yaw), fy = sinf(L->yaw);
+        const float ahead = (L->actors[f].x - L->s.px) * fx + (L->actors[f].y - L->s.py) * fy, d = distTo(L->actors[f].x, L->actors[f].y);
+        if (ahead < 0.f && d < 12.f) behindFrames++;
+        if (d > worstD) worstD = d;
+      }
+      printf("  (walking %d frames: behind you and near in %d; farthest %.1f m)\n", walkingFrames, behindFrames, worstD);
+      check(walkingFrames > 30 && behindFrames >= walkingFrames * 9 / 10, "follower: walking, they keep up behind you (there when you turn to look)");
+      int f; float d, ahead; const float fx = cosf(L->yaw), fy = sinf(L->yaw);
+      settle(240);                                          // stand still a while (8 s)
+      f = followerSlot();
+      ahead = f >= 0 ? (L->actors[f].x - L->s.px) * fx + (L->actors[f].y - L->s.py) * fy : 0.f;
+      d = f >= 0 ? distTo(L->actors[f].x, L->actors[f].y) : 999.f;
+      printf("  (waiting: %.1f m away, %.1f m ahead)\n", d, ahead);
+      check(f >= 0 && ahead > 1.5f && d < 3.5f && fabsf(remainderf(atan2f(L->actors[f].y - L->s.py, L->actors[f].x - L->s.px) - L->yaw, 6.2831853f)) < 0.45f, "follower: stand still and they walk up beside you, into view");
+      shot("19_follower");
+      // carried somewhere (every journey clears the actors): they rejoin behind you
+      for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on) despawnActor(i);
+      settle(60);
+      f = followerSlot();
+      check(f >= 0 && L->actors[f].person == p1 && distTo(L->actors[f].x, L->actors[f].y) < 12.f, "follower: after a journey they catch up with you");
+      // kept in the save
+      rpgSave();
+      Save keep; memcpy(&keep, &L->s, sizeof keep);
+      check(keep.fol.on && keep.fol.person == p1 && keep.version == SAVE_VERSION, "follower: kept in the save");
+      // someone else: the first goes their own way
+      standAt(fv.x - 6.f, fv.y + 2.f, 0.f); settle(40);
+      who2 = -1; for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].person == p2) who2 = i;
+      check(who2 >= 0, "follower: back in the village, the other villager's at home");
+      int was = followerSlot();
+      if (who2 >= 0) holdOn(who2);
+      check(followerSlot() == who2 && L->s.fol.person == p2 && (was < 0 || !L->actors[was].follows), "follower: take another and the first goes their own way");
+      if (getenv("FOLGIF")) {                                // motion for the checkpoint: walk, turn round to look, then stand and wait
+        int n = 0; char pth[64];
+        auto cap = [&]() { snprintf(pth, sizeof pth, "snaps/fol_%03d.ppm", n++); writePNGish(pth); };
+        face(fv.x - 200.f, fv.y - 40.f);
+        for (int i = 0; i < 75; i++) { frame(0.7f, 0.f); if (i % 3 == 0) cap(); }
+        for (int i = 0; i < 45; i++) { frame(0.f, 120.f); if (i % 3 == 0) cap(); }       // turn round: there they are
+        for (int i = 0; i < 45; i++) { frame(0.f, -120.f); if (i % 3 == 0) cap(); }      // and back
+        for (int i = 0; i < 270; i++) { frame(0.f, 0.f); if (i % 3 == 0) cap(); }         // stand still: they come up beside you
+      }
+      {
+        int f2 = followerSlot();
+        if (f2 >= 0) holdOn(f2);
+        check(L->s.fol.on && followerSlot() == f2, "follower: a hold on them again does nothing (parting is a word)");
+        L->target = f2; settle(2); buildChips(); shot("20_follower_chip");
+        check(L->nChips == 1 && L->chips[0].verb == V_GREET && !strcmp(L->chips[0].label, "TALK"), "follower: tap them: one chip, TALK");
+        runVerb(V_GREET);
+        int how = -1, about = -1, part = -1;
+        for (int o = 0; o < L->talk.nOpt; o++) { if (!strcmp(L->talk.opt[o], "HOW ARE YOU FARING?")) how = o; if (!strcmp(L->talk.opt[o], "TELL ME ABOUT YOURSELF")) about = o; if (!strcmp(L->talk.opt[o], "LET'S PART WAYS")) part = o; }
+        printf("  (%s: \"%s\")\n", L->talk.speaker, L->talk.text);
+        check(L->ui == UI_TALK && how >= 0 && about >= 0 && part >= 0 && L->talk.speaker[0], "follower: a word on the road, their story, and parting");
+        settle(2); shot("20_follower_talk");
+        talkChoose(how); printf("  (\"%s\")\n", L->talk.text);
+        check(L->talk.text[0] && L->talk.speaker[0], "follower: they tell you how they're faring");
+        talkChoose(0); settle(2);                                   // back to the topics
+        part = -1; for (int o = 0; o < L->talk.nOpt; o++) if (!strcmp(L->talk.opt[o], "LET'S PART WAYS")) part = o;
+        if (part >= 0) talkChoose(part);
+        printf("  (\"%s\")\n", L->talk.text);
+        talkClose();
+      }
+      check(!L->s.fol.on && followerSlot() < 0, "follower: LET'S PART WAYS, and no one follows");
+      if (getenv("BUGGIF")) {
+        standAt(40.f, -32.f, -0.7854f); settle(30);                                // a catchable bug, as it looks in play
+        int n = 0; char pth[64];
+        int bi = -1;
+        for (int i = 0; i < 3000 && bi < 0; i++) { frame(0, 0); for (int b = 0; b < BUG_N; b++) if (bugs()[b].on && !bugs()[b].caught && bugs()[b].sx > 60 && bugs()[b].sx < 260 && bugs()[b].sy > 40 && bugs()[b].sy < 220) bi = b; }
+        for (int i = 0; i < 90 && bi >= 0; i++) { frame(0, 0); if (i % 2 == 0) { snprintf(pth, sizeof pth, "snaps/bug_%03d.ppm", n++); writePNGish(pth); if (n == 1) { FILE* bf = fopen("snaps/bug_pos.txt", "w"); if (bf) { fprintf(bf, "%d %d\n", bugs()[bi].sx, bugs()[bi].sy); fclose(bf); } } } }
+        printf("  (bug gif: %s)\n", bi >= 0 ? "a bug came by" : "no bug came");
+      }
+    }
+  }
 
   printf("%s\n", fails ? "FAIL" : "PASS");
   return fails ? 1 : 0;

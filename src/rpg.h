@@ -27,7 +27,8 @@ void  rpgSave();                                              // write now (hear
 void  rpgNewGame();                                           // forget everything (tests / a fresh dream)
 
 // ---- per frame --------------------------------------------------------------------------------------------------
-void  rpgMove(float yaw, float moved);                        // absolute position (call with what fieldStep moved)
+void  rpgMove(float dx, float dy);                           // absolute position: the step as the field took it (fieldLastStep, summed)
+bool  rpgHold(int x, int y);                                  // a press held on the screen (panel px): true if it was for someone in the world
 void  rpgUpdate(float dt, float t, float yaw, float distance, float walkSpeed);
 bool  rpgReseeded(uint32_t& seed);                            // a fall: a new world under the same sky-rules
 // a room you're standing in (positions relative to you): drawn by the renderer, walled in by the field

@@ -140,7 +140,8 @@ enum : uint8_t { CL_STAND, CL_STRIKE, CL_WALK, CL_RUN, CL_HURT, CL_DOWN, CL_N };
 uint8_t clipFrames(uint8_t clip);
 const ActorFrame* beastFrame(int sp, bool act, bool hi);
 const ActorFrame* beastFrameA(int sp, uint8_t clip, uint8_t fi, bool hi, bool mayPaint = true);   // mayPaint false: only if it's ready (else queued)
-void     bestiaryPump();                                  // paint one queued frame
+void     bestiaryPump();                                  // paint everything queued (sheets, tests)
+uint32_t bestiaryPumpFor(uint32_t budgetUs);             // work the queue for at most budgetUs
 inline bool isFolk(uint8_t k) { return k == AK_FOLK || k == AK_MINER || k == AK_GUARD; }
 
 struct Actor {
@@ -162,6 +163,7 @@ struct Actor {
     int8_t species;                   // AK_BEAST: which of this world's species
     bool hasLook;                     // a person, painted from the kit
     kit::Recipe look;
+    bool follows;                     // walking with you (Save::fol is who): never culled, never left behind
 };
 constexpr int MAX_ACTORS = 8;
 
@@ -250,7 +252,7 @@ enum : uint8_t {
 
 // ================================================================== the save (/rogue/save.bin)
 constexpr uint32_t SAVE_MAGIC = 0x524D3033u;   // "RM03"
-constexpr uint16_t SAVE_VERSION = 7;
+constexpr uint16_t SAVE_VERSION = 8;                  // 8: a follower (a 7 save loads, with no one following)
 struct Save {
     uint32_t magic;
     uint16_t version, size;
@@ -282,6 +284,9 @@ struct Save {
     uint8_t met[AK_N];
     uint32_t seenSp[2];               // which of this world's 48 species you've laid eyes on
     Gear bag[BAG_N];                  // rolled things you carry
+    // ---- 8: who walks with you (one at a time: a person, or a creature you've calmed). Kept whole, so they come back
+    // exactly as they were wherever you load.
+    struct Follow { uint8_t on, kind, folkVar, role; int8_t species; uint8_t pad[3]; uint32_t seed, person; char name[18]; uint8_t hasLook; kit::Recipe look; } fol;
 };
 inline bool sflag(const Save& s, uint8_t f) { return (s.sflags >> f) & 1u; }
 
@@ -460,6 +465,15 @@ int      findActorPerson(uint32_t person);
 void     targetPick(int x, int y);
 void     buildChips();
 void     runVerb(uint8_t v);
+// followers (rpg_follow.cpp)
+bool     canFollow(const Actor& a);                   // would they walk with you (a person; a creature while calmed)
+bool     followHold(int x, int y);                   // a press held on someone: they walk with you (or, the one with you, you part)
+void     takeFollower(int slot);                      // they walk with you now (and whoever did goes home)
+void     partWays();                                  // the one walking with you goes their own way
+int      followerSlot();                              // their actor slot, or -1
+void     followUpdate(float dt);                      // keep them with you (each tick)
+int      actorUnder(int x, int y);                    // the person or creature under a finger (panel px), or -1
+void     followStep(Actor& a, float dt, float& vx, float& vy);   // the follower's move this tick (from the actors' tick)
 void     folkName(uint32_t seed, char* out, int n);       // a name in the land where you stand (sex from the seed)
 // ---- lore (rpg_lore.cpp): who people are
 uint8_t  cultureAt(float x, float y);

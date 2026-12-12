@@ -228,8 +228,6 @@ static bool s_flashOn = false;            // the flashlight (long-press B)
 static bool s_flashWarm = false;          // this frame: dark enough that its warm ramp is in the palette
 static float g_windLat = 0.f;
 static float g_objBearing = 0.f;          // bearing of the object being drawn (for north-side moss)
-static bool s_alignOn = false;            // the alignment drag's diagnostic overlay
-static float s_alignSum = 0.f;
 bool g_noGroundCache = false;           // tests: render without the ground cache
 static inline uint8_t leafI(int s, bool far);
 static Ramp4 g_leafR, g_grassR, g_stoneR, g_wetR, g_barkR, g_rockR, g_rock2R;
@@ -426,7 +424,7 @@ static void buildPalette() {
         P[R_ACCENT + i] = mix(lit(ACCENT[i], 0.7f), mul(ACCENT[i], S.amb), 0.35f);
     }
     P[R_ACCENT + A_YEL_L] = mix(C3{215, 255, 120}, C3{255, 196, 104}, fmaxf(g_japan, g_karst));
-    if (s_alignOn) { P[R_ACCENT + A_LAV] = C3{235, 40, 40}; P[R_ACCENT + A_BLUE] = C3{40, 235, 90}; }   // diagnostic red and green, unlit   // firefly light is its own; lantern light is warm
+    // firefly light is its own; lantern light is warm
     if (g_tropical > 0.01f) for (int i = R_WATER; i < R_WATER + N_REFLECT + 16 && i < 256; i++) if (isWaterI((uint8_t)i)) P[i] = mix(P[i], mul(C3{40, 170, 130}, S.amb), 0.3f * g_tropical);   // emerald pools
     if (g_japan > 0.01f) P[R_ACCENT + A_BLUE_D] = mix(P[R_ACCENT + A_BLUE_D], mix(lit(C3{226, 70, 44}, 0.75f), mul(C3{226, 70, 44}, S.amb), 0.35f), g_japan);   // vermilion
     if (sc.aurora > 0.01f && S.night > 0.2f) {                      // aurora nights: the cloud ramp glows
@@ -3095,7 +3093,6 @@ static void drawCaveRoof() {
 
 static void drawFishing();
 static void drawBugs();
-static void drawAlignGrid();
 static void drawFlashlight();
 void renderFrame(float yaw, float distance, float speed, float timeSec) {
     const Scene& sc = g_scene;
@@ -3181,7 +3178,6 @@ void renderFrame(float yaw, float distance, float speed, float timeSec) {
     drawBugs();
     drawFlashlight();
     drawFishing();
-    drawAlignGrid();
 
     float walk = clampf(speed * 2.5f, 0.f, 1.f);
     s_bob = (int)(fabsf(sinf(distance * 2.2f)) * 2.f * walk + 0.5f);
@@ -3266,20 +3262,28 @@ static void drawCatch(const FishView& F) {
     }
 }
 
-static void drawBugIcon(uint8_t k, int x, int y, float flap) {
+// A bug's little figure: its pixels listed, then put down at scale sc (2 in the world: big enough to see and to tap) with
+// an ink rim one pixel round it, so it reads against grass, water or sky alike. (sc 1, no rim: the bait on the hook.)
+static void drawBugIcon(uint8_t k, int x, int y, float flap, int sc = 1, bool rim = false) {
     static const uint8_t COL[BAIT_KINDS] = {A_PINK, A_DEER_D, A_YEL_L, A_SIL, A_LAV, A_YEL_L, A_BLUE, A_YEL, A_PINK_D, A_WHITE, A_YEL_L, A_WHITE, A_SIL, A_LAV};
-    uint8_t c = R_ACCENT + COL[k];
-    bool open = flap > 0.f;
+    const uint8_t c = R_ACCENT + COL[k];
+    const bool open = flap > 0.f;
+    int8_t px[8][2]; uint8_t pc[8]; int n = 0;
+    auto P = [&](int dx, int dy, uint8_t col) { if (n < 8) { px[n][0] = (int8_t)dx; px[n][1] = (int8_t)dy; pc[n] = col; n++; } };
     switch (k) {
         case BAIT_WORM: case BAIT_SLUG: case BAIT_ICEWORM: case BAIT_CATERPILLAR:   // a little wriggle
-            put(x - 1, y, c); put(x, y - (open ? 1 : 0), c); put(x + 1, y, c); if (k == BAIT_SLUG) put(x + 2, y - 1, c); break;
+            P(-1, 0, c); P(0, open ? -1 : 0, c); P(1, 0, c); if (k == BAIT_SLUG) P(2, -1, c); break;
         case BAIT_MAYFLY: case BAIT_FIREFLY: case BAIT_SILKMOTH: case BAIT_MOONMOTH:   // wings
-            put(x, y, c); if (open) { put(x - 1, y - 1, c); put(x + 1, y - 1, c); } else { put(x - 1, y, c); put(x + 1, y, c); }
-            if (k == BAIT_FIREFLY && sinf(g_t * 5.f + x) > 0.f) { put(x, y + 1, R_ACCENT + A_YEL_L); }
+            P(0, 0, c); if (open) { P(-1, -1, c); P(1, -1, c); } else { P(-1, 0, c); P(1, 0, c); }
+            if (k == BAIT_FIREFLY && sinf(g_t * 5.f + x) > 0.f) P(0, 1, R_ACCENT + A_YEL_L);
             break;
-        case BAIT_CRAB: put(x - 1, y, c); put(x, y, c); put(x + 1, y, c); put(x - 2, y - (open ? 1 : 0), c); put(x + 2, y - (open ? 1 : 0), c); break;
-        default: put(x, y, c); put(x + 1, y, c); put(x, y - 1, c); break;           // crickets, hoppers, beetles
+        case BAIT_CRAB: P(-1, 0, c); P(0, 0, c); P(1, 0, c); P(-2, open ? -1 : 0, c); P(2, open ? -1 : 0, c); break;
+        default: P(0, 0, c); P(1, 0, c); P(0, -1, c); break;           // crickets, hoppers, beetles
     }
+    const int ox = x - sc / 2, oy = y - sc / 2;
+    if (rim) for (int i = 0; i < n; i++)
+        for (int yy = -1; yy <= sc; yy++) for (int xx = -1; xx <= sc; xx++) put(ox + px[i][0] * sc + xx, oy + px[i][1] * sc + yy, R_BARK);
+    for (int i = 0; i < n; i++) for (int yy = 0; yy < sc; yy++) for (int xx = 0; xx < sc; xx++) put(ox + px[i][0] * sc + xx, oy + px[i][1] * sc + yy, pc[i]);
 }
 
 static void drawBugs() {
@@ -3298,8 +3302,15 @@ static void drawBugs() {
             for (int j = 0; j < 8; j++) { float a = j * 0.785f; put(x + (int)(cosf(a) * k * 6.f), y + (int)(sinf(a) * k * 4.f), R_ACCENT + A_YEL_L); }
             continue;
         }
-        drawBugIcon(b[i].kind, x, y, sinf(g_t * 14.f + i));
-        if (fmodf(g_t + i * 0.77f, 2.6f) < 0.12f) { put(x, y - 2, R_ACCENT + A_WHITE); put(x - 1, y - 2, R_ACCENT + A_YEL_L); put(x + 1, y - 2, R_ACCENT + A_YEL_L); }
+        drawBugIcon(b[i].kind, x, y, sinf(g_t * 14.f + i), 2, true);
+        // a glint now and then, just above it: a small star that opens and closes over a third of a second (enough to
+        // catch the eye of someone looking for one, not enough to pull at anyone who isn't)
+        const float gp = fmodf(g_t + i * 0.77f, 1.9f);
+        if (gp < 0.34f) {
+            const int arm = gp < 0.08f || gp > 0.26f ? 1 : 2, gx = x + 3, gy = y - 4;
+            put(gx, gy, R_ACCENT + A_WHITE);
+            for (int k = 1; k <= arm; k++) { const uint8_t col = R_ACCENT + (k == 1 ? A_YEL_L : A_YEL); put(gx - k, gy, col); put(gx + k, gy, col); put(gx, gy - k, col); put(gx, gy + k, col); }
+        }
     }
 }
 
@@ -3367,7 +3378,6 @@ static void drawFishing() {
 
 float renderFov() { return FOV; }
 
-void renderSetAlign(bool on, float sum) { s_alignOn = on; s_alignSum = sum; }
 void renderSetFlashlight(bool on) { s_flashOn = on; }
 void renderSetUnder(bool on) { s_under = on; }
 int renderPortraits(const Portrait** out) { *out = s_port; return s_nPort; }
@@ -3424,39 +3434,6 @@ static void drawFlashlight() {
 
 // Two ground grids in flat diagnostic red and green: radial lines every 15 degrees (straight up the
 // screen in this projection) and rings at set distances. Green is fixed to the world; red stays where
-static void drawAlignGrid() {
-    if (!s_alignOn) return;
-    const uint8_t RED = R_ACCENT + A_LAV, GREEN = R_ACCENT + A_BLUE;   // these two slots are recoloured while aligning
-    static const float RINGS[] = {2.f, 3.f, 4.5f, 7.f, 11.f, 18.f, 30.f};
-    for (int pass = 0; pass < 2; pass++) {                         // red first, green over it
-        uint8_t c = pass == 0 ? RED : GREEN;
-        float off = pass == 0 ? s_alignSum : 0.f;
-        for (int k = 0; k < 24; k++) {
-            float a = k * 0.2617994f;
-            float rel = wrapPi(a + off - g_yaw);
-            if (fabsf(rel) > FOV * 0.5f + 0.02f) continue;
-            int x = (int)lroundf(W * 0.5f + rel * PXR);
-            for (int y = HOR + 2; y < H; y++) if (((y + pass) & 1) == 0) put(x, y, c);
-        }
-        for (float z : RINGS) {
-            int y = (int)lroundf(HOR + ZK / z);
-            if (y <= HOR || y >= H) continue;
-            for (int x = 0; x < W; x++) {
-                int wx = x + (pass == 0 ? (int)lroundf(-s_alignSum * PXR) : 0) + g_pan;   // dashes travel with their grid
-                if (((wx >> 1) & 1) == 0) put(x, y + pass, c);
-            }
-        }
-    }
-    float deg = fabsf(s_alignSum) * 57.29578f;
-    int n = (int)(deg + 0.5f);
-    int w = n >= 100 ? 12 : n >= 10 ? 8 : 4;
-    int x0 = W / 2 - (w + 4) / 2;
-    for (int y = 1; y < 9; y++) hspan(x0 - 2, x0 + w + 5, y, R_ACCENT + A_SIL);
-    hspan(x0, x0 + 2, 4, s_alignSum >= 0.f ? GREEN : RED);           // a sign bar: - in red, + in green
-    if (s_alignSum >= 0.f) for (int y = 3; y <= 5; y++) put(x0 + 1, y, GREEN);
-    drawNumber(x0 + 4, 2, n, GREEN);
-    put(x0 + w + 4, 2, GREEN);                                       // the degree mark
-}
 
 void renderFps(int fps) {
     static const uint8_t DIG[10][5] = {{7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},{7,4,7,1,7},{7,4,7,5,7},{7,1,1,2,2},{7,5,7,5,7},{7,5,7,1,7}};

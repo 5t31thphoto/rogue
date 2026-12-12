@@ -32,7 +32,8 @@ struct Fig {
     int nm;
     RGB outline;
     int16_t* zb; int16_t zcur;     // when zb is set, every shape is depth-tested at zcur (a limb drawn at its depth)
-    void init(int W, int H, int scale = 1) { S = scale; w = W * scale; h = H * scale; const size_t used = (size_t)(h < 128 ? h : 128) * 128; memset(m, 0, used); memset(nx, 0, used); memset(ny, 0, used); nm = 0; outline = {14, 10, 22}; zb = nullptr; zcur = 0; }
+    bool mute;                     // nothing is put down (a staged frame re-running its drawing past a part already made)
+    void init(int W, int H, int scale = 1) { S = scale; w = W * scale; h = H * scale; const size_t used = (size_t)(h < 128 ? h : 128) * 128; memset(m, 0, used); memset(nx, 0, used); memset(ny, 0, used); nm = 0; outline = {14, 10, 22}; zb = nullptr; zcur = 0; mute = false; }
     int mat(const Mat& x) {                                   // the same material twice is one material
         for (int i = 0; i < nm; i++) if (!memcmp(&mats[i], &x, sizeof x)) return i + 1;
         if (nm >= 48) return nm;
@@ -40,7 +41,7 @@ struct Fig {
     }
     // every shape writes what it is: its material, and (unless it's a detail painted on a form) the form's normal
     void rawN(int ix, int iy, int k, float fx, float fy) {
-        if (ix < 0 || ix >= w || iy < 0 || iy >= h) return;
+        if (mute || ix < 0 || ix >= w || iy < 0 || iy >= h) return;
         if (zb) { int16_t& z = zb[iy * 128 + ix]; if (zcur < z) return; z = zcur; }
         m[iy * 128 + ix] = (uint8_t)k;
         if (k && mats[k - 1].detail) return;
@@ -118,6 +119,7 @@ typedef Fig Canvas;
 
 bool   ready();                                        // the colour matcher and palette are up
 Fig*   canvas();                                       // the shared scratch canvas (PSRAM)
+int    bakeRows(const Fig& f, uint8_t* buf, uint16_t* rgb, int y0, int y1, int maxNew);   // a band of rows of the same bake; returns the row it got to
 bool   bakeTo(const Fig& f, float ppm, ActorFrame& out, uint8_t* buf, uint16_t* rgb = nullptr);   // rgb: also keep the true colours   // buf: f.w*f.h bytes; out points at it
 uint8_t vcol(int r, int g, int b);
 

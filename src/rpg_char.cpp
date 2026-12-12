@@ -1,4 +1,5 @@
 // Rogue Mantis: the adventure's lifecycle, the per-frame glue, small shared helpers and the save (/rogue/save.bin).
+#include <stddef.h>
 #include "rpg_int.h"
 #include "mem.h"
 #include "universe.h"
@@ -52,9 +53,15 @@ static const char* SAVE_PATH = "/rogue/save.bin";
 static bool saveValid(const Save& s) { return s.magic == SAVE_MAGIC && s.version == SAVE_VERSION && s.size == (uint16_t)sizeof(Save) && s.level >= 1; }
 static bool readSave(Save& out) {
     static const char* const TRY[2] = {"/rogue/save.bin", "/rogue/save.bin.bak"};
+    const size_t v7 = offsetof(Save, fol);                              // a 7 save: everything up to the follower
     for (int i = 0; i < 2; i++) {
         size_t got = 0;
         if (storageReadFile(TRY[i], (uint8_t*)&out, sizeof(Save), &got) && got == sizeof(Save) && saveValid(out)) return true;
+        if (got == v7 && out.magic == SAVE_MAGIC && out.version == 7 && out.size == (uint16_t)v7 && out.level >= 1) {   // carried forward, no one following
+            memset((uint8_t*)&out + v7, 0, sizeof(Save) - v7);
+            out.version = SAVE_VERSION; out.size = (uint16_t)sizeof(Save);
+            return true;
+        }
     }
     return false;
 }
@@ -121,10 +128,11 @@ bool rpgLoad(uint32_t& seed, float& distance, float& yaw) { return loadNow(seed,
 void rpgNewGame() { ensureLive(); memset(L, 0, sizeof(Live)); }
 void rpgInit(uint32_t seed) { initNow(seed); }
 
-void rpgMove(float yaw, float moved) {
+void rpgMove(float stepX, float stepY) {               // the step as the field took it (a slide included)
+    const float moved = sqrtf(stepX * stepX + stepY * stepY);
     if (!L || moved <= 0.f) return;
-    L->s.px += moved * cosf(yaw);
-    L->s.py += moved * sinf(yaw);
+    L->s.px += stepX;
+    L->s.py += stepY;
     static float acc = 0.f;
     acc += moved;
     if (acc >= 1.f) {
@@ -144,8 +152,27 @@ void rpgMove(float yaw, float moved) {
 }
 
 void rpgUpdate(float dt, float t, float yaw, float distance, float walkSpeed) {
-    kit::pump();                                       // paint the next face someone's about to see
-    bestiaryPump();                                    // and the next frame of some creature's stride
+    {   // The builder's slice of this frame, sized from the frame itself: the world's own cost (the whole frame, less what
+        // the builder took last time) is measured and smoothed, and the builder may add a fifth of it, between 0.8 and
+        // 5 ms. A frame that came in heavy (a burst of scenery) gets only the floor. Parts are small and their costs
+        // are tracked, so a slice is never overrun by more than one part; a crowd takes more frames, never longer ones.
+        // People and creatures take turns going first, so neither waits behind the other.
+        static uint32_t lastT = 0, lastBuild = 0, worldAvg = 40000;
+        static bool peopleFirst = true;
+        const uint32_t now = kit::nowUs();
+        if (lastT) {
+            const uint32_t period = now - lastT, world = period > lastBuild ? period - lastBuild : 0;
+            const bool heavy = world > worldAvg + worldAvg / 4;
+            worldAvg = (worldAvg * 7 + (world < 200000 ? world : 200000)) / 8;
+            uint32_t budget = worldAvg / 5;
+            budget = heavy ? 800 : budget < 800 ? 800 : budget > 5000 ? 5000 : budget;
+            uint32_t used = peopleFirst ? kit::pumpFor(budget) : bestiaryPumpFor(budget);
+            if (used < budget) used += peopleFirst ? bestiaryPumpFor(budget - used) : kit::pumpFor(budget - used);   // (the second only if there's room)
+            lastBuild = used;
+            peopleFirst = !peopleFirst;
+        }
+        lastT = now;
+    }
     bestiaryRoll(L->s.seed);                           // (this world's animals: rolled once a world)
     if (!L) return;
     L->dt = dt; L->t = t; L->yaw = yaw; L->distance = distance; L->walkSpeed = walkSpeed;
@@ -162,6 +189,11 @@ void rpgUpdate(float dt, float t, float yaw, float distance, float walkSpeed) {
     L->saveT += dt;
     if (L->autoSaveDirty > 0.f && L->saveT > 40.f && L->combat < 0) saveNow();
     if (L->saveT > 180.f && L->combat < 0) saveNow();
+}
+
+bool rpgHold(int x, int y) {
+    if (!L || L->ui != UI_NONE) return false;
+    return followHold(x, y);
 }
 
 bool rpgTeleported(float& yawOut) {

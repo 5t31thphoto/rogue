@@ -12,10 +12,11 @@
 //     joints, each at its own depth, so a far arm passes behind the body and a near one in front.
 // The front view at rest is the approved painter's own frame.
 
-static Fig* s_lay[4] = {nullptr, nullptr, nullptr, nullptr};   // 0 the trunk, 1 the head, 2 what hangs behind, 3 scratch
 struct RowInfo { int16_t xl, xr; uint8_t back; };                 // a piece's row: its edges, and what its back half is made of
-static int16_t* s_zb = nullptr;                                  // depth (raw pixels x 16) of what's been put down
+static int16_t* s_zb = nullptr;                                  // depth (raw pixels x 16) of what's been put down (the canvas being painted's own)
+static int16_t* s_zbMain = nullptr;                              // (the shared canvas's)
 struct TV { float th, cs, sn; int S; };
+static int s_wrapA = 0, s_wrapB = 1 << 30;                        // the band of a layer's rows a wrap lays down (a frame is built a band at a time)
 static uint8_t s_remap[48];                                     // a layer's materials, as the canvas numbers them
 static void remapOf(Fig& F, const Fig& Lr) { for (int i = 0; i < Lr.nm && i < 48; i++) s_remap[i] = (uint8_t)F.mat(Lr.mats[i]); }
 static inline void zput(Fig& F, const Fig& Lr, int x, int y, int k, float nx, float ny, float z) {
@@ -40,7 +41,8 @@ static void wrapLayer(Fig& F, const Fig& Lr, const RowInfo* rows, const TV& v, i
                       SideF sideMat = keepMat, ShiftF zshift = noShift, XShiftF xshift = noShiftX, SampF sampDy = noSamp) {
     remapOf(F, Lr);
     const float inv = 1.f / sc;
-    for (int y = 0; y < Lr.h; y += sc) {
+    const int yA = s_wrapA < 0 ? 0 : (s_wrapA + sc - 1) / sc * sc, yB = s_wrapB < Lr.h ? s_wrapB : Lr.h;
+    for (int y = yA; y < yB; y += sc) {
         const int xl = rows[y].xl, xr = rows[y].xr;
         if (xl < 0) continue;
         const uint8_t* row = Lr.m + y * 128;
@@ -99,39 +101,53 @@ static void scratchS(Fig& T, const Fig& F, int S2) { T.init(48, 64, S2); memcpy(
 // A person's pieces: the approved painter's trunk, head, what hangs behind, and what each hand holds, drawn once from the
 // front at near scale with the soft things at rest. Every frame of every view, near or far, is made from them.
 enum { PC_TRUNK, PC_HEAD, PC_BACK, PC_HELDR, PC_HELDL, PC_N };
-struct Pieces { uint32_t key, used; Fig* L[PC_N]; RowInfo* rows; int y0[PC_N], y1[PC_N]; };   // rows: PC_N x 128, each piece's rows (edges, and what its back is made of)
-static Pieces s_pcs[2];
+static const int PIECE_STEPS = 2 + (PC_N - 1) + PC_N;          // the trunk in two, the other pieces, then each piece's rows
+struct Pieces { uint32_t key, used; int S, built; Fig* L[PC_N]; RowInfo* rows; int y0[PC_N], y1[PC_N]; };   // built: how many of the steps are done (PC_N layers, then the rows)   // rows: PC_N x 128, each piece's rows (edges, and what its back is made of)
+static Pieces s_pcs[4];                                         // two people, near and far
 static uint32_t s_pcTick = 0;
 static uint32_t recipeKey(const Recipe& r) { uint32_t h = 2166136261u; const uint8_t* b = (const uint8_t*)&r; for (unsigned i = 0; i < sizeof r; i++) { h ^= b[i]; h *= 16777619u; } return h | 1u; }
-static const Pieces* piecesFor(const Recipe& r, Ctx& c, const Fig& F) {
-    const uint32_t key = recipeKey(r);
+static Pieces* findPieces(uint32_t key, int S, bool claim) {
     s_pcTick++;
     int lru = 0;
-    for (int i = 0; i < 2; i++) { if (s_pcs[i].key == key && s_pcs[i].L[0]) { s_pcs[i].used = s_pcTick; return &s_pcs[i]; } if (s_pcs[i].used < s_pcs[lru].used) lru = i; }
+    for (int i = 0; i < 4; i++) { if (s_pcs[i].key == key && s_pcs[i].S == S) { s_pcs[i].used = s_pcTick; return &s_pcs[i]; } if (s_pcs[i].used < s_pcs[lru].used) lru = i; }
+    if (!claim) return nullptr;
     Pieces& P = s_pcs[lru];
-    for (int i = 0; i < PC_N; i++) if (!P.L[i]) { P.L[i] = (Fig*)memSlow(sizeof(Fig)); if (!P.L[i]) { P.key = 0; return nullptr; } }
+    P.key = key; P.S = S; P.built = 0; P.used = s_pcTick;
+    return &P;
+}
+// one step of a person's pieces: half the trunk, another piece, or one piece's rows (their edges, and what each back is
+// made of). The layer being drawn is its own canvas: the same materials, numbered the same way every time.
+static bool stepPieces(Pieces& P, const Recipe& r) {
+    if (P.built >= PIECE_STEPS) return true;
+    for (int i = 0; i < PC_N; i++) if (!P.L[i]) { P.L[i] = (Fig*)memSlow(sizeof(Fig)); if (!P.L[i]) return false; }
+    if (!P.rows) { P.rows = (RowInfo*)memSlow(sizeof(RowInfo) * PC_N * 128); if (!P.rows) return false; }
     const uint8_t* part = r.part;
-    Pose keep = c.p; Fig* keepF = c.f;
-    c.p = poseFor(r.build, 0, r.sex, r.age);                          // at rest: the soft things are moved by the frame, not drawn moved
-    const float SL = 2.f;
-    Fig& T = *P.L[PC_TRUNK]; scratchS(T, F, 2); c.f = &T;
-    drawLegs(c, part[KC_LEGS]);
-    if (part[KC_LEGS] != P_SKIRT)                                      // (trouser legs are strokes on the armature)
-        for (int y = (int)((c.p.hip + 4.f) * SL); y < T.h; y++) for (int x = 0; x < T.w; x++) T.m[y * 128 + x] = 0;
-    drawGarment(c, part[KC_GARMENT]); drawOver(c, part[KC_OVER]); drawBelt(c, part[KC_BELT]); drawExtra(c, part[KC_EXTRA]);
-    finish(c);
-    Fig& H = *P.L[PC_HEAD]; scratchS(H, F, 2); c.f = &H;
-    drawHead(c); drawFace(c, part[KC_FACE]); drawHair(c, part[KC_HAIR], 1); drawHat(c, part[KC_HAT], 1);
-    finish(c);
-    Fig& B = *P.L[PC_BACK]; scratchS(B, F, 2); c.f = &B;
-    drawBack(c, part[KC_BACK]); drawHair(c, part[KC_HAIR], 0); drawHat(c, part[KC_HAT], 0);
-    Fig& HR = *P.L[PC_HELDR]; scratchS(HR, F, 2); c.f = &HR; if (part[KC_HELD_R]) drawHeldR(c, part[KC_HELD_R]);
-    Fig& HL = *P.L[PC_HELDL]; scratchS(HL, F, 2); c.f = &HL; if (part[KC_HELD_L]) drawHeldL(c, part[KC_HELD_L]);
-    // each row's edges and what its back half is made of: worked out once, read by every frame
-    if (!P.rows) { P.rows = (RowInfo*)memSlow(sizeof(RowInfo) * PC_N * 128); if (!P.rows) { P.key = 0; c.p = keep; c.f = keepF; return nullptr; } }
-    const int skinK = c.m[KS_SKIN], hairK = c.m[KS_HAIR];
-    const bool bald = part[KC_HAIR] == P_NONE || part[KC_HAIR] == P_BALDING;
-    for (int li = 0; li < PC_N; li++) {
+    const float SL = (float)P.S;
+    const int st = P.built;
+    Ctx c;
+    if (st < 2 + (PC_N - 1)) {
+        const int li = st < 2 ? PC_TRUNK : st - 1;                         // (steps 0, 1 the trunk; then head, back, held R, held L)
+        Fig& L = *P.L[li];
+        setupCtx(c, L, r, 0, P.S, st != 1);                               // (the trunk's second half goes on the first)
+        switch (st) {
+            case 0:
+                drawLegs(c, part[KC_LEGS]);
+                if (part[KC_LEGS] != P_SKIRT)                              // (trouser legs are strokes on the armature)
+                    for (int y = (int)((c.p.hip + 4.f) * SL); y < L.h; y++) for (int x = 0; x < L.w; x++) L.m[y * 128 + x] = 0;
+                drawGarment(c, part[KC_GARMENT]);
+                break;
+            case 1: drawOver(c, part[KC_OVER]); drawBelt(c, part[KC_BELT]); drawExtra(c, part[KC_EXTRA]); finish(c); break;
+            case 2: drawHead(c); drawFace(c, part[KC_FACE]); drawHair(c, part[KC_HAIR], 1); drawHat(c, part[KC_HAT], 1); finish(c); break;
+            case 3: drawBack(c, part[KC_BACK]); drawHair(c, part[KC_HAIR], 0); drawHat(c, part[KC_HAT], 0); break;
+            case 4: if (part[KC_HELD_R]) drawHeldR(c, part[KC_HELD_R]); break;
+            case 5: if (part[KC_HELD_L]) drawHeldL(c, part[KC_HELD_L]); break;
+        }
+    } else {                                                               // one piece's rows
+        const int li = st - (2 + (PC_N - 1));
+        static Fig* tmp = nullptr; if (!tmp) tmp = (Fig*)memSlow(sizeof(Fig)); if (!tmp) return false;   // (its own: never a canvas being painted)
+        setupCtx(c, *tmp, r, 0, P.S);
+        const int skinK = c.m[KS_SKIN], hairK = c.m[KS_HAIR];
+        const bool bald = part[KC_HAIR] == P_NONE || part[KC_HAIR] == P_BALDING;
         const Fig& Lr = *P.L[li];
         P.y0[li] = 128; P.y1[li] = -1;
         for (int y = 0; y < 128; y++) {
@@ -145,21 +161,38 @@ static const Pieces* piecesFor(const Recipe& r, Ctx& c, const Fig& F) {
             for (int kk = 1; kk < 48; kk++) if (cnt[kk] > cnt[best]) best = kk;
             if (li == PC_TRUNK) ri.back = (uint8_t)(best ? best : skinK);
             else if (li == PC_BACK) ri.back = (uint8_t)(best ? best : hairK);
-            else if (li == PC_HEAD) {
-                float uy = (y + 0.5f) / SL;
-                ri.back = (uint8_t)(uy > c.p.hy + c.p.hry * 0.6f ? skinK : (best && best != hairK) ? best : bald ? skinK : hairK);
-            }
+            else if (li == PC_HEAD) { float uy = (y + 0.5f) / SL; ri.back = (uint8_t)(uy > c.p.hy + c.p.hry * 0.6f ? skinK : (best && best != hairK) ? best : bald ? skinK : hairK); }
         }
     }
-    c.p = keep; c.f = keepF;
-    P.key = key; P.used = s_pcTick;
-    return &P;
+    P.built++;
+    return P.built >= PIECE_STEPS;
 }
-
-static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
+// the queue's step: scale | 0x100 only asks whether they're all built
+static bool piecesStep(const Recipe& r, int scale) {
+    const bool ask = (scale & 0x100) != 0; scale &= 0xFF;
+    Pieces* P = findPieces(recipeKey(r), scale, !ask);
+    if (!P) return false;
+    if (ask) return P->built >= PIECE_STEPS;
+    return stepPieces(*P, r);
+}
+// all of a person's pieces at this scale, now (for frames painted outside the queue: sheets, tests)
+static const Pieces* piecesFor(const Recipe& r, Ctx& c, const Fig& F) {
+    (void)c;
+    Pieces* P = findPieces(recipeKey(r), F.S, true);
+    while (P->built < PIECE_STEPS) if (!stepPieces(*P, r) && P->built < PIECE_STEPS && !P->rows) return nullptr;
+    return P;
+}
+// stage: -1 the whole frame at once; else one part of it (0 the depth cleared, 1 what hangs behind, 2-5 the trunk a quarter
+// at a time, 6-7 the head in halves, 8 the legs, 9 the arms, 10 what's held and the profile's face), so a frame can be
+// built over several ticks. Every part lays down exactly what the whole would have. zb: the canvas's depth.
+static const int TURN_STAGES = 11;
+static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c, int stage = -1, int16_t* zb = nullptr) {
     Fig& F = *c.f;
-    if (!s_zb) { s_zb = (int16_t*)memSlow(sizeof(int16_t) * 128 * 128); if (!s_zb) return; }
-    for (int i = 0, n = F.h * 128; i < n; i++) s_zb[i] = -32768;
+    if (!zb) { if (!s_zbMain) s_zbMain = (int16_t*)memSlow(sizeof(int16_t) * 128 * 128); zb = s_zbMain; if (!zb) return; }
+    s_zb = zb;
+    auto at = [&](int st) { return stage < 0 || stage == st; };
+    if (at(0)) for (int i = 0, n = F.h * 128; i < n; i++) s_zb[i] = -32768;
+    if (stage == 0) return;
     const uint8_t view = (uint8_t)((frame >> 4) % 5), pose = (uint8_t)(frame & 15);
     const bool walking = pose >= FR_WALK0 && pose < FR_N;
     const float ph = walking ? (pose - FR_WALK0) / 8.f : 0.f, W2 = 6.2832f;
@@ -227,10 +260,10 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
     const Pieces* PCs = piecesFor(r, c, F);
     if (!PCs) return;
     const Fig& T = *PCs->L[PC_TRUNK]; const Fig& H = *PCs->L[PC_HEAD]; const Fig& B = *PCs->L[PC_BACK];
-    const float SL = 2.f; const int sc = F.S == 1 ? 2 : 1;              // pieces are near-scale; a far frame samples every other
+    const float SL = (float)PCs->S; const int sc = PCs->S / F.S;       // (pieces at the frame's own scale)
     c.f = &F;
     // the materials the backs of things are made of
-    const int skinK = c.m[KS_SKIN], hairK = c.m[KS_HAIR];
+    const int skinK = c.m[KS_SKIN];
     // bulges, in raw pixels
     const int bust = bodyBust(r);
     const float br = 1.55f + bust * 0.4f, bxo = 1.25f + bust * 0.28f, bcy = p.sy + 4.6f + bust * 0.25f - 0.4f + p.bust * (0.55f + bust * 0.25f);
@@ -281,10 +314,13 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
         return 0;
     };
     auto fromRow = [](int, int back) { return back; };
-    wrapLayer(F, B, PCs->rows + PC_BACK * 128, v, sc, dxRaw, dyRaw, [&](int) { return 0.55f; }, [&](int, int, bool) { return 0.f; },
+    auto band = [&](int li, int q, int n) { const int a0 = PCs->y0[li], a1 = PCs->y1[li] + 1; s_wrapA = stage < 0 ? 0 : a0 + (a1 - a0) * q / n; s_wrapB = stage < 0 ? (1 << 30) : a0 + (a1 - a0) * (q + 1) / n; };
+    if (at(1)) wrapLayer(F, B, PCs->rows + PC_BACK * 128, v, sc, dxRaw, dyRaw, [&](int) { return 0.55f; }, [&](int, int, bool) { return 0.f; },
               fromRow, false, true, keepMat, trailShift, hairSwing);
-    wrapLayer(F, T, PCs->rows + PC_TRUNK * 128, v, sc, dxRaw, dyRaw, trunkRatio, trunkBulge, fromRow, true, true, keepMat, skirtShift, hemSwing, bounce);
-    wrapLayer(F, H, PCs->rows + PC_HEAD * 128, v, sc, dxRaw, dyRaw, headRatio, headBulge, fromRow, true, true, [&](const Fig& Lr, int x, int y, float u, int kk) -> int {
+    if (stage < 0 || (stage >= 2 && stage <= 5)) band(PC_TRUNK, stage - 2, 4);
+    if (stage < 0 || (stage >= 2 && stage <= 5)) wrapLayer(F, T, PCs->rows + PC_TRUNK * 128, v, sc, dxRaw, dyRaw, trunkRatio, trunkBulge, fromRow, true, true, keepMat, skirtShift, hemSwing, bounce);
+    if (stage < 0 || stage == 6 || stage == 7) band(PC_HEAD, stage - 6, 2);
+    if (stage < 0 || stage == 6 || stage == 7) wrapLayer(F, H, PCs->rows + PC_HEAD * 128, v, sc, dxRaw, dyRaw, headRatio, headBulge, fromRow, true, true, [&](const Fig& Lr, int x, int y, float u, int kk) -> int {
         // the side of the head, as a profile shows it: temple, cheek and jaw (or beard) from the eyes down; hair above
         float uy = (y + 0.5f) / SL;
         if (view != 2) return kk;                                          // (only the profile needs the side of the head)
@@ -298,7 +334,8 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
     // ---- 5. the limbs: the approved strokes at the projected joints, each at its depth
     const int sleeve = P[KC_GARMENT] == P_PLATE || P[KC_GARMENT] == P_MAIL ? c.m[KS_METAL] : P[KC_OVER] == P_CLOAK ? c.m[KS_OVER] : c.chemise ? c.chemise : c.m[KS_MAIN];
     const bool longs = P[KC_GARMENT] == P_DRESS || P[KC_GARMENT] == P_ROBE || P[KC_GARMENT] == P_RAGROBE || P[KC_LEGS] == P_SKIRT;
-    for (int i = 0; i < 2; i++) {
+    s_wrapA = 0; s_wrapB = 1 << 30;
+    if (at(8)) for (int i = 0; i < 2; i++) {
         const float side = i ? 1.f : -1.f;
         const Leg& L = leg[i];
         // a leg: trouser or hose strokes (or skin), then the boot; the approved radii
@@ -321,7 +358,7 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
         F.ellipse(fx0 + tdx, fy0 + 3.2f, w + 0.9f * fabsf(v.cs) + 0.6f * fabsf(v.sn), 1.f, c.m[KS_LEATHER]);
         F.zb = nullptr;
     }
-    for (int i = 0; i < 2; i++) {
+    if (at(9)) for (int i = 0; i < 2; i++) {
         const ArmJ& A = arm[i];
         float sx = (prX(A.sx, A.sz) + 0.5f) / S - 0.5f, sy = A.sy, ex = (prX(A.ex, A.ez) + 0.5f) / S - 0.5f, ey = A.ey, hx = (prX(A.hx, A.hz) + 0.5f) / S - 0.5f, hy = A.hy;
         float dArm = prZ(A.sx, (A.sz + A.hz) * 0.5f) + (ru + 0.6f) * S;
@@ -334,7 +371,7 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
         F.zb = nullptr;
     }
     // ---- 6. what's held: the cached pieces, carried to the projected hands
-    for (int i = 0; i < 2; i++) {
+    if (at(10)) for (int i = 0; i < 2; i++) {
         const Fig& Hd = *PCs->L[i ? PC_HELDR : PC_HELDL];
         if (!(i ? P[KC_HELD_R] : P[KC_HELD_L])) continue;
         const ArmJ& A = arm[i];
@@ -349,7 +386,7 @@ static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c) {
     }
     c.f = &F;
     // ---- 7. in profile, the near eye, brow and lips (the approved face's colours), set into the profile's skin
-    if (view == 2) {
+    if (at(10) && view == 2) {
         const int skin = c.m[KS_SKIN];
         int white = F.mat(detail(232, 228, 220)), eye = c.eye;
         uint8_t irisKm = r.mat[KS_HAIR] <= KM_HAIR_BROWN ? KM_OAK : r.mat[KS_HAIR] == KM_HAIR_FLAX ? KM_WOAD : r.mat[KS_HAIR] == KM_HAIR_AUBURN ? KM_MOSS : r.mat[KS_HAIR] >= KM_HAIR_GREY ? KM_SLATE : KM_LEATHER;

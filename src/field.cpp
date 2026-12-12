@@ -192,8 +192,10 @@ void fieldInit(float yaw, float distance) {
     }
 }
 
+static float s_stepX = 0.f, s_stepY = 0.f;
+void fieldLastStep(float& dx, float& dy) { dx = s_stepX; dy = s_stepY; }
 float fieldStep(float yaw, float ds, float distance, bool* bumped) {
-    *bumped = false;
+    *bumped = false; s_stepX = s_stepY = 0.f;
     if (ds <= 0.f) return 0.f;
 
     // shore: the lake field is part of the panorama, so probe it along the heading
@@ -241,6 +243,7 @@ float fieldStep(float yaw, float ds, float distance, bool* bumped) {
         }
     }
     float moved = sqrtf(sx * sx + sy * sy);
+    s_stepX = sx; s_stepY = sy;
     if (moved <= 0.f) return 0.f;
     for (int i = 0; i < FIELD_N; i++) { s_obj[i].x -= sx; s_obj[i].y -= sy; }
     for (int i = 0; i < CRIT_N; i++) if (s_cr[i].on) { s_cr[i].x -= sx; s_cr[i].y -= sy; s_cr[i].tx -= sx; s_cr[i].ty -= sy; }
@@ -551,13 +554,15 @@ int fieldTick(float yaw, float distance, float t, float dt, float speed, float s
 void fieldBolt(int i, uint8_t& kind, float& dist) { kind = s_bolts[i].kind; dist = s_bolts[i].dist; }
 
 const FieldObj*     fieldObjects() { return s_obj; }
-bool fieldTryPet() {
+// A tap pets a deer only when it lands on the deer: tapRel is the tap's bearing across the view (radians, + right).
+// Anywhere else the tap is for something else (a cast at the water, most often).
+bool fieldTryPet(float tapRel) {
     for (int i = 0; i < CRIT_N; i++) {
         FieldCritter& c = s_cr[i];
         if (!c.on || c.kind != CR_DEER || c.fleeing || c.sex == 1 || c.variant == 7) continue;
         float d = sqrtf(c.x * c.x + c.y * c.y);
         float rel = wrapPi(atan2f(c.y, c.x) - s_petYaw);
-        if (d < 3.2f && fabsf(rel) < 0.4f) { c.mood = DEER_PET; c.moodT = 3.f; c.idleT += 8.f; return true; }
+        if (d < 3.2f && fabsf(rel) < 0.4f && fabsf(rel - tapRel) < 0.16f + 0.5f / fmaxf(d, 0.5f)) { c.mood = DEER_PET; c.moodT = 3.f; c.idleT += 8.f; return true; }
     }
     return false;
 }

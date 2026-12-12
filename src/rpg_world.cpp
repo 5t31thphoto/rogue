@@ -199,7 +199,7 @@ void worldRefreshNear(bool force) {
     L->nNear = n;
     for (int i = 0; i < MAX_ACTORS; i++) {
         Actor& a = L->actors[i];
-        if (!a.on || a.site < 0) continue;
+        if (!a.on || a.site < 0 || a.follows) continue;
         a.site = -1;
         for (int k = 0; k < n; k++) if (fabsf(L->near[k].x - ax[i]) < 0.5f && fabsf(L->near[k].y - ay[i]) < 0.5f) { a.site = (int8_t)k; break; }
         if (a.site < 0 && !kindOf(a).foe) despawnActor(i);

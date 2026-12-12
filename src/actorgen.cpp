@@ -23,7 +23,7 @@ const uint8_t ACTOR_BASE_RGB[32][3] = {
     {56, 58, 64}, {110, 112, 118}, {176, 178, 184}, {170, 72, 40}, {228, 132, 52}, {196, 40, 38},
     {38, 94, 50}, {112, 190, 72}, {40, 70, 160}, {92, 172, 222}};
 
-struct Cast { ActorVCol vpal[255]; ActorFrame frames[AFR_N]; uint32_t cacheKey[256]; uint8_t cacheVal[256]; };    // in PSRAM: the ESP32's static RAM is spoken for
+struct Cast { ActorVCol vpal[255]; ActorFrame frames[AFR_N]; uint32_t cacheKey[1024]; uint8_t cacheVal[1024]; };    // in PSRAM: the ESP32's static RAM is spoken for
 static Cast* C = nullptr;
 static int s_nv = 0;
 static const uint8_t s_empty[1] = {255};
@@ -65,14 +65,16 @@ static void buildCandidates() {
             }
         }
 }
+static int s_searches = 0;                                          // how many colours have been matched the long way
 static uint8_t vcolFor(int r, int g, int b) {
     uint32_t key = 0x1000000u | (uint32_t)(r << 16 | g << 8 | b);          // most figures use a few dozen colours: remember them
-    uint32_t slot = (key * 2654435761u) >> 24;
+    uint32_t slot = (key * 2654435761u) >> 22;
     if (C && C->cacheKey[slot] == key) return C->cacheVal[slot];
     uint8_t v = 0;
     {
     Lin L = {lin1(r), lin1(g), lin1(b)};
     int best = 0; float bd = 1e9f;
+    s_searches++;
     for (int i = 0; i < s_nc; i++) {
         float d = cdist(L, s_cand[i].c);
         if (s_cand[i].mix == 2) d = d * 1.35f + 0.002f;                  // a solid when it's nearly as good: cleaner pixels
@@ -117,20 +119,40 @@ static uint32_t matKey(const Mat& M, const RGB& ol) {
 }
 static inline uint16_t to565(const RGB& c) { uint16_t v = (uint16_t)(((c.r & 0xF8) << 8) | ((c.g & 0xFC) << 3) | (c.b >> 3)); return v ? v : 0x0821; }
 static inline RGB lerpC(const RGB& p, const RGB& r, float t) { return RGB{(uint8_t)(p.r + (r.r - p.r) * t), (uint8_t)(p.g + (r.g - p.g) * t), (uint8_t)(p.b + (r.b - p.b) * t)}; }
-static Ramp* rampOf(const Mat& M, const RGB& ol) {
+// found by its key (a few slots probed); a new one goes in an empty slot, else one no material of this figure is using:
+// two materials never share a ramp (they'd bleed into each other's colours)
+static Ramp* rampOf(const Mat& M, const RGB& ol, Ramp* const* taken, int nTaken) {
     if (!s_ramps) { s_ramps = (Ramp*)memSlow(sizeof(Ramp) * RAMP_N); if (!s_ramps) return nullptr; memset(s_ramps, 0, sizeof(Ramp) * RAMP_N); }
-    uint32_t key = matKey(M, ol);
-    Ramp& R = s_ramps[(key * 2654435761u) >> 24];
-    if (R.key != key) { memset(&R, 0, sizeof R); R.key = key; }
-    return &R;
+    const uint32_t key = matKey(M, ol), h = (key * 2654435761u) >> 24;
+    Ramp* empty = nullptr; Ramp* spare = nullptr;
+    for (int i = 0; i < 8; i++) {
+        Ramp& R = s_ramps[(h + i) & (RAMP_N - 1)];
+        if (R.key == key) return &R;
+        if (!R.key) { if (!empty) empty = &R; continue; }
+        if (!spare) { bool used = false; for (int t = 0; t < nTaken; t++) used |= taken[t] == &R; if (!used) spare = &R; }
+    }
+    Ramp* R = empty ? empty : spare;
+    if (!R) return nullptr;
+    memset(R, 0, sizeof *R); R->key = key;
+    return R;
 }
 bool bakeTo(const Fig& f, float ppm, ActorFrame& fr, uint8_t* out, uint16_t* rgb) {
     if (!out) return false;
+    bakeRows(f, out, rgb, 0, f.h, 1 << 30);
+    fr = {(uint8_t)f.w, (uint8_t)f.h, ppm, out, rgb};
+    return true;
+}
+// rows y0..y1-1 of the bake (a frame can be baked a band at a time, over several ticks); the band ends early, at the end of
+// a row, once maxNew colours have had to be matched for the first time. Returns the row it got to.
+int bakeRows(const Fig& f, uint8_t* out, uint16_t* rgb, int y0, int y1, int maxNew) {
+    const int s0 = s_searches;
     const int W = f.w, H = f.h;
+    if (y1 > H) y1 = H;
     const float Lx = -0.5f, Ly = -0.6f, Lz = 0.62f;
     Ramp* rp[48]; bool blends[48];                                     // (a detail or a merged material never draws a seam)
-    for (int i = 0; i < f.nm && i < 48; i++) { rp[i] = rampOf(f.mats[i], f.outline); blends[i] = f.mats[i].detail || f.mats[i].merge; }
-    for (int y = 0; y < H; y++)
+    for (int i = 0; i < f.nm && i < 48; i++) { rp[i] = rampOf(f.mats[i], f.outline, rp, i); if (!rp[i]) return y1; blends[i] = f.mats[i].detail || f.mats[i].merge; }
+    for (int y = y0; y < y1; y++) {
+        if (y > y0 && s_searches - s0 >= maxNew) return y;               // (the band ends at a row's end)
         for (int x = 0; x < W; x++) {
             int k = f.at(x, y);
             if (!k) { out[y * W + x] = 255; if (rgb) rgb[y * W + x] = 0; continue; }
@@ -171,8 +193,8 @@ bool bakeTo(const Fig& f, float ppm, ActorFrame& fr, uint8_t* out, uint16_t* rgb
             out[y * W + x] = v;
             if (rgb) rgb[y * W + x] = c565;
         }
-    fr = {(uint8_t)W, (uint8_t)H, ppm, out, rgb};
-    return true;
+    }
+    return y1;
 }
 }   // namespace paint
 

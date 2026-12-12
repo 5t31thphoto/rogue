@@ -63,6 +63,7 @@ void fieldInit(float yaw, float distance);
 
 // Try to walk `ds` along heading `yaw`. Solid things in the way are slid around; a shore stops
 float fieldStep(float yaw, float ds, float distance, bool* bumped);
+void  fieldLastStep(float& dx, float& dy);   // the last step's true displacement (a slide along something isn't along the heading)
 
 // Encounters (critters) and their timing. Standing still invites them closer; walking spooks them.
 int fieldTick(float yaw, float distance, float timeSec, float dt, float speed, float stillFor);
@@ -70,7 +71,7 @@ void fieldBolt(int i, uint8_t& kind, float& dist);
 
 const FieldObj*     fieldObjects();
 const FieldCritter* fieldCritters();     // CRIT_N slots
-bool fieldTryPet();
+bool fieldTryPet(float tapRel);   // tapRel: the tap's bearing across the view (radians, + right)
 const Firefly*      fieldFireflies();
 float               rockFieldAt(float angle, float D);
 float               fieldNearestFalls();      // metres to the nearest waterfall (999 if none)

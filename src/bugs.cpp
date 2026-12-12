@@ -150,7 +150,7 @@ bool bugsTryCatch(int x, int y) {
     for (Bug& b : s_b) {
         if (!b.on || b.caught) continue;
         int dx = x - b.sx, dy = y - b.sy;
-        if (dx * dx + dy * dy <= 18 * 18) {
+        if (dx * dx + dy * dy <= 30 * 30) {                  // (a fingertip's width round it: bugs are small and quick)
             b.caught = true; b.caughtT = s_t;
             if (s_count[b.kind] < 255) s_count[b.kind]++;
             s_found |= 1u << b.kind;                         // a new kind for the collection

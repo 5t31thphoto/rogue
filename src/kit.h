@@ -103,7 +103,9 @@ uint8_t walkFrame(float stride);                       // which walk pose (2..9)
 // poses: 0 standing, 1 the gesture, 2..9 the walk, 10 breathing out.
 inline uint8_t frameOf(uint8_t view, uint8_t pose) { return (uint8_t)(view * 16 + pose); }
 void setSculpted(bool on);                             // (the flat front-only painter, for comparison)
-void pump();
+void pump();                                           // (everything queued, now: for sheets and tests)
+uint32_t pumpFor(uint32_t budgetUs);                   // work the queue for at most budgetUs; returns what it used
+uint32_t nowUs();
 
 // a person, dressed by their role and temperament (roles and traits are rpg's RO_* and TR_* values)
 // culture: 0 the Vale, 1 the North, 2 the West shore, 3 the East (by the bearing a home lies on from the first fire)

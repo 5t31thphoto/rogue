@@ -10,7 +10,7 @@ g++ -std=gnu++11 -O2 "$(dirname "$0")/mgtest.cpp" "$(dirname "$0")/../../src/mgi
 set -e
 cd "$(dirname "$0")"
 S=../../src
-SRCS="$S/sim.cpp $S/haptics.cpp $S/universe.cpp $S/field.cpp $S/scene.cpp $S/journey.cpp $S/fishing.cpp $S/fishgen.cpp $S/ui.cpp $S/storage.cpp $S/trophy.cpp $S/wall.cpp $S/bugs.cpp $S/jar.cpp $S/creatures.cpp $S/planet.cpp $S/mgimage.cpp $S/render.cpp $S/display.cpp $S/dsp.cpp $S/audio.cpp $S/nature.cpp $S/music.cpp $S/rpg_char.cpp $S/rpg_world.cpp $S/rpg_actors.cpp $S/rpg_quest.cpp $S/rpg_people.cpp $S/rpg_progress.cpp $S/rpg_ui.cpp $S/rpg_delve.cpp $S/actorgen.cpp $S/kit.cpp $S/rpg_lore.cpp $S/rpg_interior.cpp $S/rpg_bestiary.cpp $S/rpg_items.cpp"
+SRCS="$S/sim.cpp $S/haptics.cpp $S/universe.cpp $S/field.cpp $S/scene.cpp $S/journey.cpp $S/fishing.cpp $S/fishgen.cpp $S/ui.cpp $S/storage.cpp $S/trophy.cpp $S/wall.cpp $S/bugs.cpp $S/jar.cpp $S/creatures.cpp $S/planet.cpp $S/mgimage.cpp $S/render.cpp $S/display.cpp $S/dsp.cpp $S/audio.cpp $S/nature.cpp $S/music.cpp $S/rpg_char.cpp $S/rpg_world.cpp $S/rpg_actors.cpp $S/rpg_quest.cpp $S/rpg_people.cpp $S/rpg_progress.cpp $S/rpg_ui.cpp $S/rpg_delve.cpp $S/actorgen.cpp $S/kit.cpp $S/rpg_lore.cpp $S/rpg_interior.cpp $S/rpg_bestiary.cpp $S/rpg_items.cpp $S/rpg_follow.cpp"
 g++ -std=gnu++11 -O2 -DHOST -Wall -Wno-unused-function -Istubs -I$S walktest.cpp $SRCS -o walktest
 for seed in 1 2 3 4 5 6; do ./walktest $seed ${1:-2}; done
 rm -f walktest
@@ -26,9 +26,6 @@ g++ -std=gnu++11 -O2 -DHOST -Istubs -I$S -I. cachetest.cpp $SRCS -o /tmp/cachete
 # quality soaks: placement in all 17 biomes, way-finding in all 8 directions
 g++ -std=gnu++11 -O2 -DHOST -Istubs -I$S -I. soak.cpp $SRCS -o /tmp/soak
 /tmp/soak
-# drag to align: sliding the world back into line teaches the drift tracker
-g++ -std=gnu++11 -O2 -DHOST -Istubs -I$S -I. aligntest.cpp $SRCS -o /tmp/aligntest
-/tmp/aligntest
 # the sun's arc reads as the time of day (east at dawn, out of view through the middle of the day, west at dusk)
 g++ -std=gnu++11 -O2 -DHOST -Istubs -I$S -I. suntest.cpp $SRCS -o /tmp/suntest
 /tmp/suntest

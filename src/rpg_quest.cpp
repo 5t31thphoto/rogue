@@ -195,7 +195,7 @@ static const char* const LORE[] = {
 static QuestRun s_offer;                 // an offer on the table (not yet in your journal)
 static int s_talkRun = -1;               // which run the open dialogue belongs to (-2: the offer)
 static uint8_t s_talkNode = 0;
-enum : uint8_t { TA_BYE, TA_QCHOICE, TA_WORK, TA_RUMOUR, TA_TRADE, TA_FERRY_HOME, TA_FERRY_TOWER, TA_PAY, TA_BLUFF, TA_DRAW, TA_BLESS, TA_LORE_BACK, TA_ABOUT, TA_GOSSIP, TA_TOPICS };
+enum : uint8_t { TA_BYE, TA_QCHOICE, TA_WORK, TA_RUMOUR, TA_TRADE, TA_FERRY_HOME, TA_FERRY_TOWER, TA_PAY, TA_BLUFF, TA_DRAW, TA_BLESS, TA_LORE_BACK, TA_ABOUT, TA_GOSSIP, TA_TOPICS, TA_FOL_HOW, TA_FOL_PART };
 
 static void knightName(char* out, int n, int parts) {
     static const char A[6][4] = {"AL", "BER", "COR", "DUN", "ED", "GAR"};
@@ -501,9 +501,10 @@ static bool composeOffer(const Actor& a, QuestRun& q) {
 // ================================================================================================ talking
 static void open(int who, const char* speaker) {
     Talk& t = L->talk;
+    char keep[sizeof t.speaker]; snprintf(keep, sizeof keep, "%s", speaker);   // (it may be the speaker already open, cleared next)
     memset(&t, 0, sizeof t);
     t.who = (uint8_t)(who < 0 ? 255 : who);
-    snprintf(t.speaker, sizeof t.speaker, "%s", speaker);
+    snprintf(t.speaker, sizeof t.speaker, "%s", keep);
     L->ui = UI_TALK;
 }
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -625,6 +626,53 @@ static void folkTopics(int who, bool again = false) {
     opt("FAREWELL", TA_BYE);
 }
 
+// ---- the one walking with you: a little talk on the road, and the parting
+static uint32_t s_folTalks = 0;                               // (so the road talk doesn't repeat itself)
+static void followTalk(int who, bool again = false) {
+    Actor& a = L->actors[who];
+    if (a.kind == AK_BEAST) {                                  // a creature: what it's doing, and letting it go
+        open(who, a.name);
+        static const char* const BEAST[4] = {"IT KEEPS PACE AT YOUR SIDE, EARS TURNING AT EVERY SOUND.", "IT NOSES AT YOUR HAND, THEN GOES BACK TO WATCHING THE ROAD.",
+                                              "IT STOPS WHEN YOU STOP, AND LOOKS WHERE YOU LOOK.", "IT HAS GROWN USED TO YOU. IT DOESN'T STRAY FAR."};
+        say("%s", BEAST[(a.seed + s_folTalks) & 3u]);
+        opt("LET IT GO", TA_FOL_PART);
+        opt("...", TA_BYE);
+        return;
+    }
+    Person p; personOf(a, p);
+    char sp[24]; snprintf(sp, sizeof sp, "%.14s, %s", a.name, ROLES[a.role].name);
+    open(who, sp);
+    if (again) say("WHAT IS IT?");
+    else {
+        static const char* const OPEN[6] = {"STILL WITH YOU.", "WHERE TO NEXT?", "I'M HERE.", "LEAD ON. I'M LISTENING.", "MY FEET ARE HOLDING UP. MOSTLY.", "SOMETHING ON YOUR MIND?"};
+        say("%s", OPEN[(a.seed + s_folTalks) % 6u]);
+    }
+    opt("HOW ARE YOU FARING?", TA_FOL_HOW);
+    opt("TELL ME ABOUT YOURSELF", TA_ABOUT);
+    opt("LET'S PART WAYS", TA_FOL_PART);
+    opt("CARRY ON", TA_BYE);
+}
+static void followHow(int who) {
+    Actor& a = L->actors[who];
+    Person p; personOf(a, p);
+    const uint8_t t = p.traits;
+    const uint32_t k = hash32(a.seed ^ (s_folTalks++ * 0x9E37u));
+    const char* line;
+    if (isNight() && (t & TR_ANXIOUS)) line = "THE DARK OUT HERE IS NOT LIKE THE DARK AT HOME. STAY CLOSE, WILL YOU?";
+    else if (isNight()) line = (k & 1u) ? "I'D FORGOTTEN HOW MANY STARS THERE ARE AWAY FROM THE FIRES." : "WE'LL WANT A FIRE BEFORE LONG.";
+    else if (L->s.hp < hpMax() * 0.5f) line = "YOU'RE HURT. DON'T PRETEND YOU'RE NOT. I CAN SEE IT.";
+    else if (t & TR_MERRY) line = (k & 1u) ? "BETTER THAN SWEEPING THE SAME FLOOR TWICE. I'LL TELL YOU THAT FOR NOTHING." : "IF WE MEET A SINGER ON THE ROAD, I'M STOPPING.";
+    else if (t & TR_GRUFF) line = (k & 1u) ? "FINE. WALKING. AS YOU SEE." : "I'LL TELL YOU WHEN I'M NOT.";
+    else if (t & TR_CURIOUS) line = (k & 1u) ? "EVERY HILL HAS ANOTHER BEHIND IT. I WANT TO SEE THE NEXT ONE." : "WHAT DO YOU SUPPOSE LIVES OUT THERE, PAST THE TREES?";
+    else if (t & TR_PIOUS) line = "THE SHRINES OUT HERE ARE OLDER THAN OURS. I SAY A WORD AT EACH ONE.";
+    else if (t & TR_BRAVE) line = "IF ANYTHING COMES AT US, I'LL BE BESIDE YOU. YOU KNOW THAT.";
+    else if (t & TR_GREEDY) line = "KEEP AN EYE OUT FOR ANYTHING WORTH CARRYING HOME.";
+    else if (t & TR_KIND) line = "I'M GLAD OF THE COMPANY. IT'S A BIG WORLD TO WALK ALONE.";
+    else line = (k & 1u) ? "WELL ENOUGH. THE ROAD SUITS ME." : "TIRED, BUT GOOD TIRED.";
+    open(who, L->talk.speaker); say("%s", line);
+    opt("...", TA_TOPICS);
+}
+
 static void rumour(int who) {
     Actor& a = L->actors[who];
     PersonMem* m = a.person ? personMemById(a.person) : nullptr;
@@ -730,6 +778,7 @@ void talkOpen(int who) {
     Actor& a = L->actors[who];
     if (L->s.met[a.kind] == 0) L->s.met[a.kind] = 30;
     hx::fishTick(0.2f);
+    if (a.follows) { followTalk(who); return; }              // the one walking with you
     if (questTalk(who)) return;
     if (a.person) { folkTopics(who); return; }
     named(who);
@@ -768,7 +817,17 @@ void talkChoose(int i) {
             opt("...", TA_TOPICS);
             return;
         }
-        case TA_TOPICS: if (who >= 0 && a && a->person) folkTopics(who, true); else talkClose(); return;
+        case TA_TOPICS: if (who >= 0 && a && a->follows) followTalk(who, true); else if (who >= 0 && a && a->person) folkTopics(who, true); else talkClose(); return;
+        case TA_FOL_HOW: if (who >= 0 && a) followHow(who); return;
+        case TA_FOL_PART: {                                             // the parting
+            if (!a) { talkClose(); return; }
+            const bool beast = a->kind == AK_BEAST;
+            open(who, t.speaker);
+            say("%s", beast ? "IT LOOKS BACK ONCE, THEN IS GONE INTO THE GRASS." : (a->seed & 1u) ? "THEN THIS IS WHERE I TURN BACK. MIND HOW YOU GO." : "IT WAS A GOOD WALK. COME AND FIND ME SOMETIME.");
+            opt("...", TA_BYE);
+            partWays();
+            return;
+        }
         case TA_TRADE: talkClose(); if (who >= 0) tradeOpen(who); return;
         case TA_WORK:
             if (!a) return;

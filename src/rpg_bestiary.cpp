@@ -613,11 +613,14 @@ static void serpent(Fig& f, const Species& sp, bool act, Sculpt& K, uint8_t* tag
     }
 }
 
+// what a painting works on: its canvas, its sculpt and its tags (a frame built over several ticks has its own)
+static Fig* s_bf = nullptr; static Sculpt* s_bK = nullptr; static uint8_t* s_btag = nullptr;
 static void beastPaint(const Species& sp, bool act) {
-    Fig& f = *canvas();
-    static Sculpt* K = nullptr; static uint8_t* tag = nullptr;
-    if (!K) { K = (Sculpt*)memSlow(sizeof(Sculpt)); tag = (uint8_t*)memSlow(128 * 128); if (!K || !tag) { K = nullptr; return; } }
-    memset(tag, 0, 128 * 128);
+    Fig& f = s_bf ? *s_bf : *canvas();
+    static Sculpt* K0 = nullptr; static uint8_t* tag0 = nullptr;
+    if (!K0) { K0 = (Sculpt*)memSlow(sizeof(Sculpt)); tag0 = (uint8_t*)memSlow(128 * 128); if (!K0 || !tag0) { K0 = nullptr; return; } }
+    Sculpt* K = s_bK ? s_bK : K0; uint8_t* tag = s_btag ? s_btag : tag0;
+    if (Sculpt::mode() != 2) memset(tag, 0, 128 * 128);              // (a staged frame's last pass keeps the tags its carving wrote)
     const bool hi = f.S >= 2;
     BM& m = s_bm;
     m.hide = M(f, sp.hide); m.dark = M(f, sp.hide, 0.7f); m.acc = M(f, sp.accent);
@@ -788,6 +791,8 @@ static uint32_t bkey(int sp, uint8_t clip, uint8_t fi, bool hi) {
 // frames the world is about to want, painted one per pump
 struct BReq { int16_t sp; uint8_t clip, fi; bool hi; };
 static BReq s_q[16]; static int s_qn = 0;
+struct CJob { bool on; uint32_t key; int16_t sp; uint8_t clip, fi; bool hi, act; int phase, y; Fig* F; Sculpt* K; uint8_t* tag; uint32_t *sk, *su; uint8_t* px; uint16_t* rgb; };
+static CJob s_cj;
 static bool cachesReady() {
     if (!s_bc) { s_bc = (BSlot*)memSlow(sizeof(BSlot) * BCACHE_N); if (!s_bc) return false; memset(s_bc, 0, sizeof(BSlot) * BCACHE_N); }
     if (!s_fc) { s_fc = (FSlot*)memSlow(sizeof(FSlot) * FCACHE_N); if (!s_fc) return false; memset(s_fc, 0, sizeof(FSlot) * FCACHE_N); }
@@ -840,25 +845,96 @@ const ActorFrame* beastFrameA(int sp, uint8_t clip, uint8_t fi, bool hi, bool ma
     if (!mayPaint) {                                                     // not yet: ask for it, and make do
         bool have = false;
         for (int i = 0; i < s_qn; i++) if (s_q[i].sp == sp && s_q[i].clip == clip && s_q[i].fi == fi && s_q[i].hi == hi) have = true;
+        if (s_cj.on && s_cj.key == key) have = true;
         if (!have && s_qn < 16) s_q[s_qn++] = BReq{(int16_t)sp, clip, fi, hi};
         return nullptr;
     }
     return paintInto(sk, su, px, rgb, sp, clip, fi, hi, key);
 }
 const ActorFrame* beastFrame(int sp, bool act, bool hi) { return beastFrameA(sp, act ? CL_STRIKE : CL_STAND, act ? 1 : 0, hi, true); }
-void bestiaryPump() {
-    while (s_qn > 0) {
+void bestiaryPump() { bestiaryPumpFor(0xFFFFFFFFu); }
+// A creature's frame over several ticks, in parts: (0) its drawing up to the carving, (1..) the carving a band of rows at a
+// time, then its drawing again past the carving (the face, the coat; the canvas muted until the carving's point), then the
+// bake a band of rows at a time into the slot it will live in. Every part puts down exactly what one go would have.
+static void cjAnim() { s_an.clip = s_cj.clip < CL_N ? s_cj.clip : CL_STAND; s_an.fi = s_cj.fi; s_an.ph = (float)s_cj.fi / (float)clipFrames(s_an.clip); }
+static bool cjStart(const BReq& r, uint32_t key) {
+    CJob& J = s_cj;
+    if (!J.F) { J.F = (Fig*)memSlow(sizeof(Fig)); J.K = (Sculpt*)memSlow(sizeof(Sculpt)); J.tag = (uint8_t*)memSlow(128 * 128); }
+    if (!J.F || !J.K || !J.tag) return false;
+    J.key = key; J.sp = r.sp; J.clip = r.clip; J.fi = r.fi; J.hi = r.hi; J.act = r.clip == CL_STRIKE && r.fi == 1;
+    J.phase = 0; J.y = 0; J.sk = nullptr; J.on = true;
+    return true;
+}
+static int cjStep() {                                                  // one part; returns what kind it was (0 drawing, 1 carving, 2 bake)
+    CJob& J = s_cj;
+    const Species& S = s_sp[J.sp];
+    const bool tall = S.plan == BP_BIPED && J.clip != CL_DOWN;
+    s_bf = J.F; s_bK = J.K; s_btag = J.tag;
+    int kind = 0;
+    if (J.phase == 0) {                                                  // the drawing, up to the carving
+        J.F->init(tall ? 40 : 64, tall ? 64 : 48, J.hi ? 2 : 1);
+        if (S.niche == 4) J.F->outline = {30, 20, 14};
+        cjAnim(); Sculpt::asked() = false; Sculpt::mode() = 1; beastPaint(S, J.act); Sculpt::mode() = 0; J.F->mute = false;
+        if (Sculpt::asked()) { J.K->begin(*J.F); J.phase = 1; }
+        else J.phase = 3;                                                // (drawn without a carving: it's all down already)
+    } else if (J.phase == 1) {                                           // the carving, a band of rows
+        kind = 1;
+        if (J.K->step(*J.F, J.tag, J.hi ? 12 : 24)) J.phase = 2;
+    } else if (J.phase == 2) {                                           // the drawing past the carving
+        cjAnim(); J.F->mute = true; Sculpt::mode() = 2; beastPaint(S, J.act); Sculpt::mode() = 0; J.F->mute = false;
+        J.phase = 3;
+    } else {                                                             // the bake, a band of rows, into its slot
+        kind = 2;
+        if (!J.sk) { s_bt++; if (lookup(J.key, J.hi, J.sk, J.su, J.px, J.rgb)) { J.on = false; s_bf = nullptr; s_bK = nullptr; s_btag = nullptr; return kind; } *J.sk = 0; }
+        J.y = bakeRows(*J.F, J.px, J.hi ? J.rgb : nullptr, J.y, J.y + (J.hi ? 12 : 24), 24);
+        *J.su = ++s_bt;
+        if (J.y >= J.F->h) {
+            const float ppm = (J.hi ? 2.f : 1.f) * (tall ? 26.f : 22.f) / fmaxf(1.f, (0.7f + S.size * 0.3f) * (S.niche == 5 ? 1.35f : 1.f));
+            *frameOf(J.sk) = {(uint8_t)J.F->w, (uint8_t)J.F->h, ppm, J.px, J.hi ? J.rgb : nullptr};
+            *J.sk = J.key;
+            J.on = false;
+        }
+    }
+    s_an = {CL_STAND, 0, 0.f};
+    s_bf = nullptr; s_bK = nullptr; s_btag = nullptr;
+    return kind;
+}
+// at most budgetUs, a part at a time (the first part of a call always goes, so the queue never stalls)
+uint32_t bestiaryPumpFor(uint32_t budgetUs) {
+    static uint32_t cost[4] = {300, 200, 100, 300};                   // drawing, carving band, bake band, a folk frame (running estimates)
+    const uint32_t t0 = kit::nowUs();
+    bool did = false;
+    if (!s_sp || !cachesReady()) return 0;
+    for (;;) {
+        const uint32_t used = kit::nowUs() - t0;
+        if (s_cj.on) {
+            const int k = s_cj.phase == 1 ? 1 : s_cj.phase == 3 ? 2 : 0;
+            if (did && used + cost[k] > budgetUs) break;
+            did = true;
+            const uint32_t ta = kit::nowUs();
+            cjStep();
+            cost[k] = (cost[k] * 3 + (kit::nowUs() - ta)) / 4;
+            continue;
+        }
+        if (s_qn <= 0) break;
         BReq r = s_q[0];
-        for (int i = 1; i < s_qn; i++) s_q[i - 1] = s_q[i];
-        s_qn--;
-        if (!s_sp || !cachesReady()) return;
         uint32_t key = bkey(r.sp, r.clip, r.fi, r.hi);
         uint32_t *sk, *su; uint8_t* px; uint16_t* rgb;
         s_bt++;
-        if (lookup(key, r.hi, sk, su, px, rgb)) continue;
-        paintInto(sk, su, px, rgb, r.sp, r.clip, r.fi, r.hi, key);
-        return;                                                          // one frame per pump
+        if (lookup(key, r.hi, sk, su, px, rgb)) { for (int i = 1; i < s_qn; i++) s_q[i - 1] = s_q[i]; s_qn--; continue; }
+        if (s_sp[r.sp].form == F_FOLK) {                                 // the folk are people: one of the kit's frames
+            if (did && used + cost[3] > budgetUs) break;
+            did = true;
+            for (int i = 1; i < s_qn; i++) s_q[i - 1] = s_q[i]; s_qn--;
+            const uint32_t ta = kit::nowUs();
+            paintInto(sk, su, px, rgb, r.sp, r.clip, r.fi, r.hi, key);
+            cost[3] = (cost[3] * 3 + (kit::nowUs() - ta)) / 4;
+            continue;
+        }
+        if (!cjStart(r, key)) break;
+        for (int i = 1; i < s_qn; i++) s_q[i - 1] = s_q[i]; s_qn--;
     }
+    return kit::nowUs() - t0;
 }
 
 }   // namespace rpg

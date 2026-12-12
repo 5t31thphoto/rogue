@@ -875,14 +875,11 @@ static void drawExtra(Ctx& c, uint8_t id) {
 
 static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c);
 void setSculpted(bool) {}
-void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
-    Fig* F = canvas();
-    if (!F) return;
-    Fig& f = *F;
-    f.init(48, 64, hi ? 2 : 1);
-    Ctx c;
+// a canvas made ready for a recipe: its materials, in the same order every time (so every canvas numbers them alike)
+static void setupCtx(Ctx& c, Fig& f, const Recipe& r, uint8_t frame, int scale, bool clear = true) {   // (clear false: carry on with a canvas begun)
+    if (clear) f.init(48, 64, scale);
     memset(&c, 0, sizeof c);
-    c.f = F; c.r = &r;
+    c.f = &f; c.r = &r;
     c.p = poseFor(r.build, (uint8_t)(frame & 15), r.sex, r.age);
     for (int s = 0; s < KS_N; s++) {
         if (s == KS_SKIN) { Mat sk = tones3({MATS[r.mat[s]].d[0], MATS[r.mat[s]].d[1], MATS[r.mat[s]].d[2]}, {MATS[r.mat[s]].m[0], MATS[r.mat[s]].m[1], MATS[r.mat[s]].m[2]}, {MATS[r.mat[s]].l[0], MATS[r.mat[s]].l[1], MATS[r.mat[s]].l[2]}); sk.soft = true; c.m[s] = f.mat(sk); }
@@ -890,26 +887,42 @@ void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
     }
     c.eye = f.mat(detail(20, 16, 22));
     c.chemise = (r.sex && r.part[KC_GARMENT] == P_DRESS && (r.marks & KF_SHEEN) && ((r.mat[KS_MAIN] + r.mat[KS_HAIR]) % 5u) != 0) ? mk(f, KM_LINEN) : 0;
-    const uint8_t* P = r.part;
-    if ((frame >> 4) != 0 || ((frame & 15) >= FR_WALK0 && (frame & 15) < FR_N)) { paintTurned(r, frame, hi, c); return; }   // turned, or walking
-    drawBack(c, P[KC_BACK]);
-    drawHair(c, P[KC_HAIR], 0);
-    drawHat(c, P[KC_HAT], 0);
-    boots(c);
-    drawLegs(c, P[KC_LEGS]);
-    drawGarment(c, P[KC_GARMENT]);
-    drawOver(c, P[KC_OVER]);
-    drawBelt(c, P[KC_BELT]);
-    int sleeve = P[KC_GARMENT] == P_PLATE || P[KC_GARMENT] == P_MAIL ? c.m[KS_METAL] : P[KC_OVER] == P_CLOAK ? c.m[KS_OVER] : c.chemise ? c.chemise : c.m[KS_MAIN];
-    arms(c, sleeve);
-    drawExtra(c, P[KC_EXTRA]);
-    drawHead(c);
-    drawFace(c, P[KC_FACE]);
-    drawHair(c, P[KC_HAIR], 1);
-    drawHat(c, P[KC_HAT], 1);
-    drawHeldR(c, P[KC_HELD_R]);
-    drawHeldL(c, P[KC_HELD_L]);
-    finish(c);
+}
+// the approved front, in two halves (stage -1: both): the body, then the head and what's held
+static const int FRONT_STAGES = 3;
+static void paintApproved(Ctx& c, int stage) {
+    const uint8_t* P = c.r->part;
+    if (stage < 0 || stage == 1) {
+        drawBack(c, P[KC_BACK]);
+        drawHair(c, P[KC_HAIR], 0);
+        drawHat(c, P[KC_HAT], 0);
+        boots(c);
+        drawLegs(c, P[KC_LEGS]);
+        drawGarment(c, P[KC_GARMENT]);
+        drawOver(c, P[KC_OVER]);
+        drawBelt(c, P[KC_BELT]);
+        int sleeve = P[KC_GARMENT] == P_PLATE || P[KC_GARMENT] == P_MAIL ? c.m[KS_METAL] : P[KC_OVER] == P_CLOAK ? c.m[KS_OVER] : c.chemise ? c.chemise : c.m[KS_MAIN];
+        arms(c, sleeve);
+        drawExtra(c, P[KC_EXTRA]);
+    }
+    if (stage < 0 || stage == 2) {
+        drawHead(c);
+        drawFace(c, P[KC_FACE]);
+        drawHair(c, P[KC_HAIR], 1);
+        drawHat(c, P[KC_HAT], 1);
+        drawHeldR(c, P[KC_HELD_R]);
+        drawHeldL(c, P[KC_HELD_L]);
+        finish(c);
+    }
+}
+static void paintTurned(const Recipe& r, uint8_t frame, bool hi, Ctx& c, int stage, int16_t* zb);
+void paintFigure(const Recipe& r, uint8_t frame, bool hi) {
+    Fig* F = canvas();
+    if (!F) return;
+    Ctx c;
+    setupCtx(c, *F, r, frame, hi ? 2 : 1);
+    if ((frame >> 4) != 0 || ((frame & 15) >= FR_WALK0 && (frame & 15) < FR_N)) { paintTurned(r, frame, hi, c, -1, nullptr); return; }   // turned, or walking
+    paintApproved(c, -1);
 }
 #include "kit_turn.inc"
 
@@ -951,21 +964,108 @@ bool figureReady(uint32_t key, const Recipe& r, uint8_t act, bool hi) {
 struct Want { uint32_t key; Recipe r; uint8_t hi, frame; };
 static Want s_want[64];
 static int s_wantN = 0;
+static bool jobMaking(uint32_t k, bool hi, uint8_t frame);
 void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi) {
     if (figureReady(key, r, frame, hi)) return;
+    if (jobMaking(keyOf(key, r), hi, frame)) return;
     for (int i = 0; i < s_wantN; i++) if (s_want[i].key == key && s_want[i].hi == (uint8_t)hi && s_want[i].frame == frame) return;
     if (s_wantN < 64) s_want[s_wantN++] = {key, r, (uint8_t)hi, frame};
 }
 void warm(uint32_t key, const Recipe& r, bool hi) { warmFrame(key, r, FR_IDLE, hi); warmFrame(key, r, FR_ACT, hi); }
-void pump() {
-    while (s_wantN) {
-        Want w = s_want[0];
+#ifdef HOST
+#include <time.h>
+uint32_t nowUs() { return (uint32_t)((double)clock() * (1000000.0 / CLOCKS_PER_SEC)); }
+#else
+#include <esp_timer.h>
+uint32_t nowUs() { return (uint32_t)esp_timer_get_time(); }
+#endif
+static bool turnedFrame(uint8_t frame) { return (frame >> 4) != 0 || ((frame & 15) >= FR_WALK0 && (frame & 15) < FR_N); }
+static bool piecesStep(const Recipe& r, int scale);               // (kit_turn.inc) one more piece of a person; true when they're all built
+// A frame in the making: its own canvas and depth, so it can be put down a part at a time over several ticks (and nothing
+// painted meanwhile disturbs it). Parts: the canvas set up, the drawing's stages, then the bake a band of rows at a time
+// straight into the cache slot it will live in (the slot only counts once the last band is in).
+struct Job { bool on; uint32_t k; Recipe r; uint8_t frame, hi; int stage, nPaint, y; Fig* F; int16_t* zb; Ctx c; ActorFrame* fr; uint8_t* px; uint16_t* rgb; uint32_t* slotKey; uint8_t* slotAct; uint32_t* slotUsed; };
+static Job s_job;
+static bool jobMaking(uint32_t k, bool hi, uint8_t frame) { return s_job.on && s_job.k == k && s_job.hi == (uint8_t)hi && s_job.frame == frame; }
+template <typename S, int N> static S* claimSlot(S*& c) {
+    if (!c) { c = (S*)memSlow(sizeof(S) * N); if (!c) return nullptr; memset(c, 0, sizeof(S) * N); }
+    s_tick++;
+    int lru = 0; for (int i = 1; i < N; i++) if (c[i].used < c[lru].used) lru = i;
+    S& s = c[lru]; s.key = 0; s.act = 0xFF; s.used = s_tick;
+    return &s;
+}
+static bool jobStart(const Want& w) {
+    Job& J = s_job;
+    if (!J.F) J.F = (Fig*)memSlow(sizeof(Fig));
+    if (!J.zb) J.zb = (int16_t*)memSlow(sizeof(int16_t) * 128 * 128);
+    if (!J.F || !J.zb) return false;
+    J.k = keyOf(w.key, w.r); J.r = w.r; J.frame = w.frame; J.hi = w.hi; J.stage = 0; J.y = 0;
+    J.nPaint = turnedFrame(w.frame) ? TURN_STAGES : FRONT_STAGES;
+    J.fr = nullptr;
+    J.on = true;
+    return true;
+}
+static void jobStep() {                                             // one part of the frame in the making
+    Job& J = s_job;
+    const bool hi = J.hi != 0;
+    if (J.stage < J.nPaint) {
+        if (J.stage == 0) setupCtx(J.c, *J.F, J.r, J.frame, hi ? 2 : 1);
+        J.c.r = &J.r; J.c.f = J.F;
+        if (turnedFrame(J.frame)) paintTurned(J.r, J.frame, hi, J.c, J.stage, J.zb);
+        else if (J.stage > 0) paintApproved(J.c, J.stage);
+        J.stage++;
+        return;
+    }
+    if (!J.fr) {                                                     // the bake begins: claim the slot it goes in
+        if (hi) { HSlot* s = claimSlot<HSlot, HCACHE_N>(s_hcache); if (!s) { J.on = false; return; } J.fr = &s->fr; J.px = s->px; J.rgb = s->rgb; J.slotKey = &s->key; J.slotAct = &s->act; J.slotUsed = &s->used; }
+        else { Slot* s = claimSlot<Slot, CACHE_N>(s_cache); if (!s) { J.on = false; return; } J.fr = &s->fr; J.px = s->px; J.rgb = nullptr; J.slotKey = &s->key; J.slotAct = &s->act; J.slotUsed = &s->used; }
+    }
+    J.y = bakeRows(*J.F, J.px, J.rgb, J.y, J.y + (hi ? 12 : 24), 24);     // (a band ends early once it has matched 24 new colours)
+    *J.slotUsed = ++s_tick;
+    if (J.y >= J.F->h) {
+        *J.fr = {(uint8_t)J.F->w, (uint8_t)J.F->h, hi ? 52.f : 26.f, J.px, J.rgb};
+        *J.slotAct = J.frame; *J.slotKey = J.k;
+        J.on = false;
+    }
+}
+// Work through the queue for at most budgetUs, one small part at a time (a piece of a person, a stage of a frame, a band
+// of its bake). A part that won't fit in what's left of the slice waits for the next tick: a crowd takes more ticks,
+// never a longer one.
+void pump() { pumpFor(0xFFFFFFFFu); }
+uint32_t pumpFor(uint32_t budgetUs) {
+    static uint32_t costPiece = 150, costStage = 100, costBand = 60;  // what each kind of part has been costing (running estimates)
+    const uint32_t t0 = nowUs();
+    if (!ready()) return 0;
+    bool did = false;                                                 // (the first part of a tick always goes: the queue never stalls)
+    for (;;) {
+        const uint32_t used = nowUs() - t0;
+        if (s_job.on) {
+            const bool baking = s_job.stage >= s_job.nPaint;
+            if (did && used + (baking ? costBand : costStage) > budgetUs) break;
+            did = true;
+            const uint32_t ta = nowUs();
+            jobStep();
+            uint32_t& est = baking ? costBand : costStage;
+            est = (est * 3 + (nowUs() - ta)) / 4;
+            continue;
+        }
+        if (!s_wantN) break;
+        Want& w = s_want[0];
+        const bool hi = w.hi != 0;
+        if (figureReady(w.key, w.r, w.frame, hi)) { for (int i = 1; i < s_wantN; i++) s_want[i - 1] = s_want[i]; s_wantN--; continue; }
+        if (turnedFrame(w.frame) && !piecesStep(w.r, (hi ? 2 : 1) | 0x100)) {
+            if (did && used + costPiece > budgetUs) break;
+            did = true;
+            const uint32_t ta = nowUs();
+            if (!piecesStep(w.r, hi ? 2 : 1) && !findPieces(recipeKey(w.r), hi ? 2 : 1, false)) break;   // (out of memory: leave it)
+            costPiece = (costPiece * 3 + (nowUs() - ta)) / 4;
+            continue;
+        }
+        if (!jobStart(w)) break;
         for (int i = 1; i < s_wantN; i++) s_want[i - 1] = s_want[i];
         s_wantN--;
-        if (figureReady(w.key, w.r, w.frame, w.hi != 0)) continue;
-        figure(w.key, w.r, w.frame, w.hi != 0);
-        return;                                                    // one frame a call
     }
+    return nowUs() - t0;
 }
 uint8_t walkFrame(float stride) { int f = (int)floorf(stride * 8.f); return (uint8_t)(2 + (f & 7)); }
 

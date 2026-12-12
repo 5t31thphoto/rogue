@@ -56,82 +56,102 @@ struct Sculpt {
         for (int i = 0; i < n; i++) { p[i].ax += dx; p[i].bx += dx; }
         return dx;
     }
-    // carve it into the canvas. tagOut (128 x 128, optional) learns which form's tag won each pixel.
-    bool bake(Fig& f, uint8_t* tagOut = nullptr) {
-        static int16_t* hb = nullptr; static uint8_t *win = nullptr, *wm = nullptr, *wt = nullptr;
-        if (!hb) {
-            hb = (int16_t*)memSlow(sizeof(int16_t) * MAXL * 128 * 128);
-            win = (uint8_t*)memSlow(128 * 128 * 3);
-            if (!hb || !win) { hb = nullptr; return false; }
-            wm = win + 128 * 128; wt = wm + 128 * 128;
-        }
-        const float S = (float)f.S, HQ = 32.f;                      // heights stored at 1/32 raw pixel
-        const int16_t NONE = -32768;
-        for (int i = 0; i < MAXL * 128 * 128; i++) hb[i] = NONE;
-        memset(win, 255, 128 * 128);
-        // each form's raw-pixel box (where it can still pull on its neighbours)
-        float bx0[MAXP], by0[MAXP], bx1[MAXP], by1[MAXP];
+    // Carving it into the canvas, streamed: a row's heights are worked out, then the row above it gets its normals (they
+    // need only the rows on either side), so three rows of heights are all that's ever kept. A frame can be carved a few
+    // rows at a time over several ticks (begin, then step until it says it's done); bake() does it all at once.
+    // mode(): 0 carve when asked; 1 (a staged frame's first pass) don't carve: note it, and mute the canvas from here on;
+    // 2 (its last pass) the carving's already in the canvas: unmute it and carry on.
+    static int& mode() { static int m = 0; return m; }
+    static bool& asked() { static bool a = false; return a; }      // (a staged first pass: did the drawing ask for a carving at all?)
+    int16_t ring[3][MAXL][128];                                     // heights at 1/32 raw pixel, three rows
+    uint8_t rwin[3][128], rwm[3][128], rwt[3][128];                 // which layer won each pixel, its material and tag
+    float bx0[MAXP], by0[MAXP], bx1[MAXP], by1[MAXP];               // each form's raw-pixel box (where it can still pull)
+    int ry;                                                         // the next row to work out
+    void begin(const Fig& f) {
+        const float S = (float)f.S;
         for (int i = 0; i < n; i++) {
             const P& q = p[i];
             float r = q.ell ? fmaxf(q.rx, q.ry) : fmaxf(q.ar, q.br), m = r * 1.7f + 0.6f;
             bx0[i] = (fminf(q.ax, q.bx) - m) * S; bx1[i] = (fmaxf(q.ax, q.bx) + m) * S;
             by0[i] = (fminf(q.ay, q.by) - m) * S; by1[i] = (fmaxf(q.ay, q.by) + m) * S;
         }
-        for (int y = 0; y < f.h; y++)
-            for (int x = 0; x < f.w; x++) {
-                const float ux = (x + 0.5f) / S - 0.5f, uy = (y + 0.5f) / S - 0.5f;   // figure units, matching Fig's primitives
-                float sum[MAXL] = {0}, sz[MAXL] = {0}, sr[MAXL] = {0}, best[MAXL]; int bm[MAXL], bt[MAXL];
-                for (int l = 0; l < MAXL; l++) { best[l] = -1e9f; bm[l] = 0; bt[l] = 0; }
-                for (int i = 0; i < n; i++) {
-                    if (x < bx0[i] || x > bx1[i] || y < by0[i] || y > by1[i]) continue;
-                    const P& q = p[i];
-                    float v, zc, rz;
-                    if (q.ell) {
-                        float u = (ux - q.ax) / q.rx, w = (uy - q.ay) / q.ry;
-                        v = 1.f - u * u - w * w; zc = q.az; rz = q.ar;
-                    } else {
-                        float vx = q.bx - q.ax, vy = q.by - q.ay, l2 = vx * vx + vy * vy;
-                        float t = l2 > 1e-5f ? ((ux - q.ax) * vx + (uy - q.ay) * vy) / l2 : 0.f; t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
-                        float cx = q.ax + vx * t, cy = q.ay + vy * t, r = q.ar + (q.br - q.ar) * t + 0.15f;
-                        float dx = ux - cx, dy = uy - cy;
-                        v = 1.f - (dx * dx + dy * dy) / (r * r); zc = q.az + (q.bz - q.az) * t; rz = r * q.zs;
+        ry = 0;
+    }
+    // up to `rows` more rows; true once the whole canvas is carved
+    bool step(Fig& f, uint8_t* tagOut, int rows) {
+        const float S = (float)f.S, HQ = 32.f;
+        const int16_t NONE = -32768;
+        for (int done = 0; done < rows && ry <= f.h; done++, ry++) {
+            if (ry < f.h) {                                             // this row's heights
+                const int y = ry, ri = y % 3;
+                const float uy = (y + 0.5f) / S - 0.5f;
+                uint8_t act[MAXP]; int na = 0;                          // the forms that reach this row
+                for (int i = 0; i < n; i++) if (!(y < by0[i] || y > by1[i])) act[na++] = (uint8_t)i;
+                for (int x = 0; x < f.w; x++) {
+                    const float ux = (x + 0.5f) / S - 0.5f;             // figure units, matching Fig's primitives
+                    float sum[MAXL] = {0}, sz[MAXL] = {0}, sr[MAXL] = {0}, best[MAXL]; int bm[MAXL], bt[MAXL];
+                    for (int l = 0; l < MAXL; l++) { best[l] = -1e9f; bm[l] = 0; bt[l] = 0; }
+                    for (int j = 0; j < na; j++) {
+                        const int i = act[j];
+                        if (x < bx0[i] || x > bx1[i]) continue;
+                        const P& q = p[i];
+                        float v, zc, rz;
+                        if (q.ell) {
+                            float u = (ux - q.ax) / q.rx, w = (uy - q.ay) / q.ry;
+                            v = 1.f - u * u - w * w; zc = q.az; rz = q.ar;
+                        } else {
+                            float vx = q.bx - q.ax, vy = q.by - q.ay, l2 = vx * vx + vy * vy;
+                            float t = l2 > 1e-5f ? ((ux - q.ax) * vx + (uy - q.ay) * vy) / l2 : 0.f; t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+                            float cx = q.ax + vx * t, cy = q.ay + vy * t, r = q.ar + (q.br - q.ar) * t + 0.15f;
+                            float dx = ux - cx, dy = uy - cy;
+                            v = 1.f - (dx * dx + dy * dy) / (r * r); zc = q.az + (q.bz - q.az) * t; rz = r * q.zs;
+                        }
+                        if (v < -2.5f) continue;
+                        const int l = q.layer;
+                        float e = expf(K[l] * v);
+                        sum[l] += e; sz[l] += e * zc; sr[l] += e * rz;
+                        if (v > best[l]) { best[l] = v; bm[l] = q.mat; bt[l] = q.tag; }
                     }
-                    if (v < -2.5f) continue;
-                    const int l = q.layer;
-                    float e = expf(K[l] * v);
-                    sum[l] += e; sz[l] += e * zc; sr[l] += e * rz;
-                    if (v > best[l]) { best[l] = v; bm[l] = q.mat; bt[l] = q.tag; }
+                    float top = -1e9f; int tl = -1;
+                    for (int l = 0; l < MAXL; l++) {
+                        ring[ri][l][x] = NONE;
+                        if (sum[l] <= 0.f) continue;
+                        float V = logf(sum[l]) / K[l];
+                        if (V <= 0.f) continue;
+                        float h = sz[l] / sum[l] + (sr[l] / sum[l]) * sqrtf(V);   // blended centre depth + blended depth radius
+                        float hp = h * S * HQ; hp = hp < -32000.f ? -32000.f : hp > 32000.f ? 32000.f : hp;
+                        ring[ri][l][x] = (int16_t)hp;
+                        if (h > top) { top = h; tl = l; rwm[ri][x] = (uint8_t)bm[l]; rwt[ri][x] = (uint8_t)bt[l]; }
+                    }
+                    rwin[ri][x] = tl >= 0 ? (uint8_t)tl : 255;
                 }
-                float top = -1e9f; int tl = -1;
-                for (int l = 0; l < MAXL; l++) {
-                    if (sum[l] <= 0.f) continue;
-                    float V = logf(sum[l]) / K[l];
-                    if (V <= 0.f) continue;
-                    float h = sz[l] / sum[l] + (sr[l] / sum[l]) * sqrtf(V);   // blended centre depth + blended depth radius
-                    float hp = h * S * HQ; hp = hp < -32000.f ? -32000.f : hp > 32000.f ? 32000.f : hp;
-                    hb[l * 16384 + y * 128 + x] = (int16_t)hp;
-                    if (h > top) { top = h; tl = l; wm[y * 128 + x] = (uint8_t)bm[l]; wt[y * 128 + x] = (uint8_t)bt[l]; }
+            }
+            if (ry >= 1) {                                              // the row above: the surface's slope is its normal
+                const int y = ry - 1, ri = y % 3;
+                for (int x = 0; x < f.w; x++) {
+                    int l = rwin[ri][x];
+                    if (l == 255) continue;
+                    float h = ring[ri][l][x] / HQ;
+                    auto at = [&](int xx, int yy, bool& ok) -> float {
+                        if (xx < 0 || yy < 0 || xx >= f.w || yy >= f.h || ring[yy % 3][l][xx] == NONE) { ok = false; return h - 2.5f; }
+                        ok = true; return ring[yy % 3][l][xx] / HQ;
+                    };
+                    bool okL, okR, okU, okD;
+                    float hl = at(x - 1, y, okL), hr = at(x + 1, y, okR), hu = at(x, y - 1, okU), hd = at(x, y + 1, okD);
+                    float dx = (hr - hl) * 0.5f, dy = (hd - hu) * 0.5f;
+                    float nx = -dx, ny = -dy, nz = 1.f, len = sqrtf(nx * nx + ny * ny + nz * nz);
+                    f.rawN(x, y, rwm[ri][x], nx / len, ny / len);
+                    if (tagOut) tagOut[y * 128 + x] = rwt[ri][x];
                 }
-                if (tl >= 0) win[y * 128 + x] = (uint8_t)tl;
             }
-        // the surface's slope is its normal
-        for (int y = 0; y < f.h; y++)
-            for (int x = 0; x < f.w; x++) {
-                int l = win[y * 128 + x];
-                if (l == 255) continue;
-                const int16_t* H = hb + l * 16384;
-                float h = H[y * 128 + x] / HQ;
-                auto at = [&](int xx, int yy, bool& ok) -> float {
-                    if (xx < 0 || yy < 0 || xx >= f.w || yy >= f.h || H[yy * 128 + xx] == NONE) { ok = false; return h - 2.5f; }
-                    ok = true; return H[yy * 128 + xx] / HQ;
-                };
-                bool okL, okR, okU, okD;
-                float hl = at(x - 1, y, okL), hr = at(x + 1, y, okR), hu = at(x, y - 1, okU), hd = at(x, y + 1, okD);
-                float dx = (hr - hl) * 0.5f, dy = (hd - hu) * 0.5f;
-                float nx = -dx, ny = -dy, nz = 1.f, len = sqrtf(nx * nx + ny * ny + nz * nz);
-                f.rawN(x, y, wm[y * 128 + x], nx / len, ny / len);
-                if (tagOut) tagOut[y * 128 + x] = wt[y * 128 + x];
-            }
+        }
+        return ry > f.h;
+    }
+    bool bake(Fig& f, uint8_t* tagOut = nullptr) {
+        if (mode() == 1) { f.mute = true; asked() = true; return true; }
+        if (mode() == 2) { f.mute = false; return true; }
+        begin(f);
+        while (!step(f, tagOut, 1 << 30)) {}
         return true;
     }
 };
