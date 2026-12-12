@@ -219,7 +219,7 @@ bool castSpell(uint8_t sp, int ti) {
                 if (sp == SP_EMBER) a.calmT = -4.f;           // (negative: burning a few seconds more)
                 if (sp == SP_FROST) a.swingT = -1.2f;         // slowed
                 if (L->combat < 0) L->combat = ti;
-                if (a.hp <= 0.f) actorFell(ti);
+                actorAfterHit(ti);                                // (falls, flees, or the knight yields: the same as a blow)
             }
             break;
         }
@@ -310,7 +310,7 @@ void fallDown() {
     memset(&d, 0, sizeof d);
     d.kind = 1;
     snprintf(d.line1, sizeof d.line1, "THE DREAM LETS GO OF YOU");
-    snprintf(d.line2, sizeof d.line2, "YOU WAKE IN A WORLD THAT IS NOT QUITE THE SAME");
+    snprintf(d.line2, sizeof d.line2, "YOU WAKE. THE HILLS HAVE MOVED IN THE NIGHT");
     L->ui = UI_DREAM;
     hx::heartbeat();
     sfxMoment(MOMENT_TEMPLE);
@@ -364,6 +364,7 @@ void dreamWake() {
         s.hp = hpMax(); s.stamina = staminaMax(); s.magicka = magickaMax();
         setTimeOfDay(0.27f, L->t, L->distance);          // you wake at dawn
         storyOnSleep(nullptr);
+        companionRest();                                 // what the one with you did at the fire (or that they've had enough)
     } else if (d.kind == 1) {
         worldReseed();                                   // a new world around what you knew
     }
@@ -377,6 +378,7 @@ void progressTick(float dt) {
     float sm = staminaMax(), mm = magickaMax();
     float sreg = (4.f + attr(AT_END) / 20.f) * (mastery(SK_ATHLETICS) >= 3 ? 1.8f : mastery(SK_ATHLETICS) >= 1 ? 1.35f : 1.f);
     sreg *= 1.f + gearAffix(GA_WAYFARER) * 0.35f;
+    if (companionHas(SV_CARRY)) sreg *= 1.3f;          // someone else carrying the heavy things
     if (L->combat >= 0) sreg *= 0.4f;
     s.stamina = fminf(sm, s.stamina + sreg * dt);
     s.magicka = fminf(mm, s.magicka + (0.4f + attr(AT_WIL) * 0.02f) * (mastery(SK_MYSTICISM) >= 4 ? 2.f : 1.f) * (1.f + gearAffix(GA_STARLIT) * 0.6f) * dt);

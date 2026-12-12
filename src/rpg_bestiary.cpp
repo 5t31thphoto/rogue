@@ -147,9 +147,12 @@ int bestiaryCount() { return s_sp ? 48 : 0; }
 const char* speciesName(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].name : ""; }
 const char* speciesLore(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].lore : ""; }
 uint8_t speciesNiche(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].niche : 0; }
+uint8_t speciesForm(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].form : 0; }
+uint8_t speciesParts(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].parts : 0; }
+uint8_t speciesSize(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].size : 1; }
+bool speciesNight(int i) { return s_sp && i >= 0 && i < 48 && s_sp[i].night; }
 const KindDef* speciesKind(int i) { return s_sp && i >= 0 && i < 48 ? &s_sp[i].kind : nullptr; }
 uint8_t speciesPack(int i) { return s_sp && i >= 0 && i < 48 ? s_sp[i].pack : 1; }
-bool speciesNight(int i) { return s_sp && i >= 0 && i < 48 && s_sp[i].night; }
 
 uint8_t landAt(float x, float y) {
     float dx = x - HEARTH0_X, dy = y - HEARTH0_Y;
@@ -258,7 +261,7 @@ static void coatPass(Fig& f, const Species& sp, const uint8_t* tag) {
             }
             if (sp.coat == 3 && (body || t == T_LEG)) {                                                          // spots, scattered
                 int gx = (int)floorf(ux / 2.6f), gy = (int)floorf(uy / 2.4f);
-                uint32_t q = (uint32_t)(gx * 73856093) ^ (uint32_t)(gy * 19349663) ^ (uint32_t)sp.land * 83492791u;
+                uint32_t q = (uint32_t)gx * 73856093u ^ (uint32_t)gy * 19349663u ^ (uint32_t)sp.land * 83492791u;
                 q ^= q >> 13; q *= 0x5bd1e995u; q ^= q >> 15;
                 float cx = (gx + 0.25f + (q & 255) / 512.f) * 2.6f, cy = (gy + 0.25f + ((q >> 8) & 255) / 512.f) * 2.4f;
                 float rr = 0.55f + ((q >> 16) & 255) / 512.f;

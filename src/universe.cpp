@@ -61,7 +61,12 @@ float sunPathElevation(float tod) {
     return -0.95f * sinf(3.14159265f * fminf(d, 0.5f));
 }
 
+// underground (a mine, a dungeon, a cave) the surface's water isn't there: no lakes, no sea, no creeks, no paddies
+static bool s_dry = false;
+void universeSetDry(bool on) { s_dry = on; }
+
 float oceanShore(float a, float D) {
+    if (s_dry) return 1e9f;
     const BiomeParams& b = biomeAt(D);
     if (b.ocean < 0.5f) return 1e9f;
     float dw = fabsf(a - 3.14159265f - kTau * floorf((a - 3.14159265f + 3.14159265f) / kTau));   // angle away from due west
@@ -71,6 +76,7 @@ float oceanShore(float a, float D) {
 }
 
 bool paddyAt(float a, float D) {
+    if (s_dry) return false;
     if (biomeAt(D).paddies < 0.5f) return false;
     float terrace = D * 0.075f + fbmP(angU(a, 4), D * 0.004f, 4, 1, 0x7E44u) * 1.5f;   // terraces step across the land
     if (terrace - floorf(terrace) > 0.6f) return false;                               // the dike between two terraces: wide enough to walk
@@ -78,6 +84,7 @@ bool paddyAt(float a, float D) {
 }
 
 float lakeField(float a, float D) {
+    if (s_dry) return LAKE_T - 0.5f;
     float sh = oceanShore(a, D);
     if (sh < 1e8f) return D > sh ? LAKE_T + 0.3f : LAKE_T - 0.4f;
     const BiomeParams& b = biomeAt(D);
@@ -101,6 +108,7 @@ float cloudCover(float D) {
 }
 
 float streamField(float a, float D) {
+    if (s_dry) return 1.f;
     if (lakeField(a, D) > LAKE_T - 0.02f) return 1.f;                 // lakes take priority
     float where = fbmP(0.f, D * 0.0035f, 1, 2, 0x5C1u);                 // some stretches have streams
     if (where < 0.75f - 0.5f * biomeAt(D).creeks) return 1.f;

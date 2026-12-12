@@ -256,6 +256,7 @@ void bagDrop(int i) {
 // what a buyer gives for one thing (a stack of draughts sells whole)
 static int sellPrice(const Gear& g) {
     float k = 0.35f + attr(AT_PER) * 0.003f + mastery(SK_MERCANTILE) * 0.05f + (gearKind(g) == IK_GOODS ? 0.25f : 0.f);
+    k *= companionSellBonus();                                   // (a merchant or a fence beside you, haggling)
     return (int)(gearValue(g) * k * (gearKind(g) == IK_DRAUGHT ? (g.seed ? g.seed : 1) : 1) + 0.5f);
 }
 int bagSell(int i) {

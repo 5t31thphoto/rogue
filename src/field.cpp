@@ -55,6 +55,9 @@ static void spawnUnder(FieldObj& o) {
 
 static bool (*s_roadTest)(float relX, float relY) = nullptr;
 void fieldSetRoadTest(bool (*fn)(float relX, float relY)) { s_roadTest = fn; }
+static bool (*s_bridgeTest)(float relX, float relY) = nullptr;
+void fieldSetBridgeTest(bool (*fn)(float relX, float relY)) { s_bridgeTest = fn; }
+bool fieldOnDeck() { return !s_inside && s_bridgeTest && s_bridgeTest(0.f, 0.f); }
 // the roads have changed: clear what stands on them (but not within 14 m of you: nothing vanishes before your eyes)
 void fieldClearRoads(bool all) {                               // (all: everywhere: the field was just re-grown round you)
     if (!s_roadTest || s_inside) return;
@@ -211,9 +214,27 @@ float fieldStep(float yaw, float ds, float distance, bool* bumped) {
     if (ds <= 0.f) return 0.f;
 
     // shore: the lake field is part of the panorama, so probe it along the heading
-    if (!s_inside) for (int k = -2; k <= 2; k++)
-        for (int j = 0; j <= 4; j++)
-            if (lakeField(yaw + k * 0.07f, distance + ds + 0.3f + (LAKE_STOP - 0.3f) * j / 4.f) > LAKE_T && biomeAt(distance + ds).snow < 0.5f) { *bumped = true; return 0.f; }
+    // (where a way crosses the water there's a bridge or a dock: a probe that lands on its deck isn't the shore. And if
+    // you're standing in water already, off any deck (the dream moved round you), you can always wade out.)
+    const bool frozen = biomeAt(distance + ds).snow >= 0.5f;
+    const float hereL = lakeField(yaw, distance + 0.05f);
+    const bool wading = !s_inside && !frozen && hereL > LAKE_T && !(s_bridgeTest && s_bridgeTest(0.f, 0.f));
+    if (wading) {                                        // in the water: only toward the shore (no deeper), or onto a deck
+        const float pz = ds + 0.6f, thereL = lakeField(yaw, distance + pz);
+        if (thereL > LAKE_T && thereL > hereL && !(s_bridgeTest && s_bridgeTest(cosf(yaw) * pz, sinf(yaw) * pz))) { *bumped = true; return 0.f; }
+    }
+    if (!s_inside && !wading) {
+        int8_t ahead[5] = {-1, -1, -1, -1, -1};          // is the line straight ahead on a deck, at each reach? (asked only if a feeler finds water)
+        for (int k = -2; k <= 2; k++)
+            for (int j = 0; j <= 4; j++) {
+                const float pa = yaw + k * 0.07f, pz = ds + 0.3f + (LAKE_STOP - 0.3f) * j / 4.f;
+                if (!frozen && lakeField(pa, distance + pz) > LAKE_T) {
+                    if (ahead[j] < 0) ahead[j] = (s_bridgeTest && s_bridgeTest(cosf(yaw) * pz, sinf(yaw) * pz)) ? 1 : 0;
+                    if (ahead[j] || (s_bridgeTest && s_bridgeTest(cosf(pa) * pz, sinf(pa) * pz))) continue;   // (the feelers fan wider than a footbridge)
+                    *bumped = true; return 0.f;
+                }
+            }
+    }
 
     const float hx = cosf(yaw), hy = sinf(yaw);
     float sx = hx * ds, sy = hy * ds;

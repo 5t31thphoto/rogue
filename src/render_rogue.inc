@@ -177,23 +177,41 @@ static void drawRoads() {
         int depth = z < 6.f ? 0 : z < 14.f ? 1 : 2;      // farther: darker, quieter detail
         for (int x = 0; x < W; x++) {
             uint8_t p = fb[by * W + x];
-            if (!isGround(p)) continue;
+            const bool water = isWater(p);
+            if (!isGround(p) && !water) continue;
             float a = g_yaw + ((x + 0.5f) - W * 0.5f) / (float)PXR;
             float wx = z * cosf(a), wy = z * sinf(a);
-            float best = 1e9f, bh = 1.f;
+            float best = 1e9f, bh = 1.f, bvx = 1.f, bvy = 0.f;
             for (int c = 0; c < nc; c++) {
                 const SegRef& S2 = cand[c];
                 float ddx = wx - S2.ax, ddy = wy - S2.ay;
                 float l2 = S2.vx * S2.vx + S2.vy * S2.vy;
                 float t = l2 > 1e-6f ? clampf((ddx * S2.vx + ddy * S2.vy) / l2, 0.f, 1.f) : 0.f;
                 float qx = ddx - S2.vx * t, qy = ddy - S2.vy * t, d2 = qx * qx + qy * qy;
-                if (d2 < best) { best = d2; bh = S2.h0 + (S2.h1 - S2.h0) * t; }
+                if (d2 < best) { best = d2; bh = S2.h0 + (S2.h1 - S2.h0) * t; bvx = S2.vx; bvy = S2.vy; }
+            }
+            if (water) {                                     // the way meets water: a plank bridge carries it over
+                const float dh = rpgDeckHalf(bh);
+                if (best > dh * dh) continue;
+                if (!rpgDeckAt(wx + ox, wy + oy, 0.3f)) continue;               // (wide water: only the docks)
+                if (fadeA < 1.f && dith(x, by) > fadeA) continue;
+                const float vl = sqrtf(bvx * bvx + bvy * bvy) + 1e-6f;
+                const float along = ((wx + ox) * bvx + (wy + oy) * bvy) / vl;           // metres along the way, fixed in the world
+                const float side = sqrtf(best) / dh;                                  // 0 at the middle, 1 at the rail
+                const float plank = along * 4.f;                                      // planks a hand's breadth wide
+                const int pk = (int)floorf(plank);
+                uint8_t c;
+                if (side > 0.86f) c = (uint8_t)(R_BARK + 1 + (depth == 0 && (((int)floorf(along * 0.5f)) & 1) ? 1 : 0));   // the rail, and its posts every two metres
+                else if (plank - pk < 0.14f && depth < 2) c = (uint8_t)(R_BARK + 1);  // the gap between planks
+                else c = (uint8_t)(R_BARK + 5 - depth + (hash32((uint32_t)pk * 2654435761u) & 1u));   // weathered boards, no two alike
+                fb[by * W + x] = c;
+                continue;
             }
             float r2 = bh * bh;
             if (best > r2) continue;
             if (fadeA < 1.f && dith(x, by) > fadeA) continue;
             float fall = 1.f - best / r2;
-            uint32_t h = hash32((uint32_t)((int)((wx + ox) * 3.f) * 73856093) ^ (uint32_t)((int)((wy + oy) * 3.f) * 19349663));
+            uint32_t h = hash32((uint32_t)(int)((wx + ox) * 3.f) * 73856093u ^ (uint32_t)(int)((wy + oy) * 3.f) * 19349663u);
             if (fall > 0.42f) {                              // packed dirt down the middle
                 uint8_t c = (h & 7u) == 0 ? (uint8_t)(R_ACCENT + A_DEER) : (uint8_t)(R_BARK + 5 - depth + ((h >> 3) & 1u));
                 if ((h & 63u) == 1 && depth == 0) c = stoneI(5, false);     // a pebble

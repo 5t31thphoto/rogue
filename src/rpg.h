@@ -42,6 +42,7 @@ struct InteriorView {
 };
 bool  rpgInteriorView(InteriorView& v);
 bool  rpgTeleported(float& yawOut);                           // a fall or a ferry moved you: the near field must re-dream
+float rpgTeleportWalked();                                    // ...and how far the journey should count it (a ferry across: the width of the water)
 bool  rpgBlocksWalking();                                     // journal / dialogue / dream / trade open
 bool  rpgInCombat();                                          // a foe is on you: no fishing
 float rpgWalkScale();                                         // wayfaring boon: a longer stride
@@ -82,8 +83,14 @@ struct ShotView { float x0, y0, x1, y1, t; uint8_t kind; };   // 0 sling stone, 
 int   rpgShotViews(ShotView* out, int max);
 // roads near the player: segment ends in absolute metres, each road's half width (traffic), and the player's position
 void  roadsCache();                                           // (the roads near you, refreshed for rpgOnRoad)
-bool  rpgOnRoad(float relX, float relY);                      // a spot (relative to you) on a road or footpath, or a stride beside one
+bool  rpgOnRoad(float relX, float relY);
+bool  rpgOnBridge(float relX, float relY);                    // a spot (relative to you) on a way's deck where it crosses water
+float rpgDeckHalf(float roadHalf);                            // a bridge's half-width for a way of this half-width
+bool  rpgDeckAt(float wx, float wy, float pad);                // a world spot on a deck: a bridge over narrow water, a dock at wide
+bool  rpgFerryDock(float& nx, float& ny, float& fx, float& fy, float& fyaw);   // water too wide to bridge: the near dock's end, the far one's
+void  waysSurveyTick();                                        // survey one near way a frame for where its water lies                      // a spot (relative to you) on a road or footpath, or a stride beside one
 int   rpgRoadsNear(float* abxy, int maxRoads, float& px, float& py, float* halfW);
+int   rpgMapWays(float* abxy, uint8_t* cls, int maxWays);          // the ways between the places you know (for the map): 0 footpath .. 3 road
 bool  rpgShadeView(float& x, float& y);                       // your dropped glimmer, relative position
 float rpgWound();                                             // 0 hale .. 1 near falling
 

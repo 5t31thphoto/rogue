@@ -29,6 +29,7 @@ inline float timeOfDayAt(float timeSec, float distance) { float c = dayClock(tim
 void setTimeOfDay(float tod, float timeSec, float distance);    // previews / tests
 
 constexpr float LAKE_T = 0.665f;          // fewer, smaller lakes
+void  universeSetDry(bool on);          // underground: the surface's water fields all read dry
 float lakeField(float angle, float D);    // > LAKE_T is water
 // The coast: where the sea begins along this direction (a curved bay open to the west), or 1e9 if no sea that way.
 float oceanShore(float angle, float D);

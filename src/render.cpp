@@ -939,14 +939,14 @@ static void drawGround() {
     const int tstreak = (int)(g_t * 0.6f);
     struct GCell { float lf, canopyN; uint8_t flags; };
     static GCell* gcache = nullptr;
-    static int gcPan = 0x7FFFFFFF; static float gcDist = -1.f; static bool gcCanopy = false; static uint32_t gcGen = 0, gcSeed = 0;
+    static int gcPan = 0x7FFFFFFF; static float gcDist = -1.f; static bool gcCanopy = false, gcUnder = false; static uint32_t gcGen = 0, gcSeed = 0;
     const int GCW = W / 2, GCH = (H - HOR + 1) / 2;
     if (!gcache) gcache = (GCell*)allocScratch(sizeof(GCell) * GCW * GCH);
     const float canopyNow = clampf((g_scene.forestNear - 0.3f) * 2.5f, 0.f, 1.f);
-    const bool reuse = gcache && !g_noGroundCache && gcPan == g_pan && gcDist == g_dist && gcCanopy == (canopyNow > 0.f) && gcGen == journeyGeneration() && gcSeed == worldSeed();
+    const bool reuse = gcache && !g_noGroundCache && gcPan == g_pan && gcDist == g_dist && gcCanopy == (canopyNow > 0.f) && gcGen == journeyGeneration() && gcSeed == worldSeed() && gcUnder == s_under;
     for (int by = HOR; by < H; by += 2) {
         float zr = fminf(ZK / (by - HOR + 1.f), 70.f);
-        bool rowCreeks = reuse ? false : fbmP(0.f, (g_dist + zr) * 0.0035f, 1, 2, 0x5C1u) >= 0.75f - 0.5f * biomeAt(g_dist + zr).creeks;   // does this stretch have creeks (the biome decides)
+        bool rowCreeks = (reuse || s_under) ? false : fbmP(0.f, (g_dist + zr) * 0.0035f, 1, 2, 0x5C1u) >= 0.75f - 0.5f * biomeAt(g_dist + zr).creeks;   // does this stretch have creeks (the biome decides)
         for (int bx = 0; bx < W; bx += 2) {
             float zc = zr;
             GCell* gcell = gcache ? &gcache[((by - HOR) >> 1) * GCW + (bx >> 1)] : nullptr;
@@ -1079,7 +1079,7 @@ static void drawGround() {
                 }
         }
     }
-    gcPan = g_pan; gcDist = g_dist; gcCanopy = canopyNow > 0.f; gcGen = journeyGeneration(); gcSeed = worldSeed();
+    gcPan = g_pan; gcDist = g_dist; gcCanopy = canopyNow > 0.f; gcGen = journeyGeneration(); gcSeed = worldSeed(); gcUnder = s_under;
 }
 
 // ---------------- pixel care: waterline, cast shadows, stray pixels ----------------

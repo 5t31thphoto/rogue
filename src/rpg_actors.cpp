@@ -3,6 +3,7 @@
 // from the chips beside it, as in Space Mantis. ATTACK starts a fight that runs itself with whatever you have in hand:
 // in reach you swing every so often, out of reach you close the distance yourself by walking.
 #include "rpg_int.h"
+#include "field.h"
 #include "actor_frames.h"
 #include "universe.h"
 #include "scene.h"
@@ -53,7 +54,7 @@ int spawnActor(uint8_t kind, float x, float y, int site, uint32_t seed) {
         float far = 0.f;
         for (int i = 0; i < MAX_ACTORS; i++) {
             const Actor& a = L->actors[i];
-            if (a.aggro || a.follows || i == L->combat || (L->ui == UI_TALK && L->talk.who == i)) continue;
+            if (a.aggro || a.follows || a.quest || i == L->combat || i == L->target || (L->ui == UI_TALK && L->talk.who == i)) continue;   // (never someone a deed needs, or the one you've picked)
             float d = distTo(a.x, a.y);
             if (d > far) { far = d; slot = i; }
         }
@@ -161,11 +162,22 @@ static bool siteHasActors(int site) {
 
 // ------------------------------------------------------------------------------------------------ who lives where
 // a person who lives here, at their spot, as themselves
-static void placePerson(const Site& st, int si, int slot, float ox, float oy) {
+// (chance < 1: a traveller, here on some days and not others; always here while they've a deed of yours in hand, or if
+// they walked with you and stayed)
+static bool personHere(const Site& st, const Person& p, int slot, float chance) {
+    if (chance >= 1.f) return true;
+    for (int i = 0; i < MAX_QUESTS; i++) if ((L->s.quests[i].flags & QF_ACTIVE) && L->s.quests[i].giver == p.id) return true;
+    const Save::Growth* g = growthOf(p.id, false);
+    if (g && (g->flags & GF_SETTLED)) return true;
+    return frand01(h32(st.seed ^ (uint32_t)(slot * 0x9E37), L->s.nights)) < chance;
+}
+static void placePerson(const Site& st, int si, int slot, float ox, float oy, float chance = 1.f) {
     Person p = personAt(st.seed, st.kind, st.x, st.y, slot);
     PersonMem* m = personMemById(p.id);
     if (m && (m->flags & PM_DEAD)) return;
     if (L->s.fol.on && L->s.fol.person == p.id) return;              // (walking with you: not at home)
+    if (!personHere(st, p, slot, chance)) return;
+    if (chance < 1.f) { int fr = 0; for (int i = 0; i < MAX_ACTORS; i++) if (!L->actors[i].on) fr++; if (fr < 2) return; }   // (a traveller never crowds out a resident)
     float o = frand01(st.seed) * kTau, co = cosf(o), so = sinf(o);
     int k = spawnActor(ROLES[p.role].look, st.x + ox * co - oy * so, st.y + ox * so + oy * co, si, p.id);
     if (k < 0) return;
@@ -173,6 +185,7 @@ static void placePerson(const Site& st, int si, int slot, float ox, float oy) {
     a.person = p.id; a.role = p.role; a.hostile = false;
     snprintf(a.name, sizeof a.name, "%s", p.name);
     setLookPerson(a, p);
+    companionApplyLook(a, p.id);                                     // what walking with you made of them
     if (m && (m->flags & PM_WRONGED) && (p.traits & TR_BRAVE) && p.role == RO_GUARD) a.hostile = true;   // the watch remembers
 }
 
@@ -195,6 +208,8 @@ static void populate(int si) {
             int n = town ? 6 : farm ? 2 : 3;
             static const float SPOT[6][2] = {{3.4f, 2.2f}, {6.f, -1.f}, {-4.f, 6.f}, {1.5f, -6.f}, {-8.f, 3.f}, {9.f, 5.f}};
             for (int k = 0; k < n; k++) placePerson(st, si, k, SPOT[k][0], SPOT[k][1]);
+            placePerson(st, si, 6, -2.6f, -3.4f, town ? 0.5f : farm ? 0.25f : 0.4f);           // someone passing through
+            if (town) placePerson(st, si, 7, 2.6f, 3.6f, 0.25f);
             if (!town && frand01(h ^ 5u) < 0.35f && findActorKind(AK_PEDDLER) < 0) place(AK_PEDDLER, 1.f, 4.6f, 13);
             if (!farm && night && s.thread[2] != 255 && findActorKind(AK_MOTHWIFE) < 0) place(AK_MOTHWIFE, -2.5f, 3.5f, 14);
             break;
@@ -205,12 +220,15 @@ static void populate(int si) {
             break;
         case ST_SHRINE:
             if (!sflag(s, SF_MET_HERMIT) || (st.seed & 1u)) place(AK_HERMIT, 0.f, 2.6f, 21);
+            placePerson(st, si, 0, 2.4f, -1.8f, 0.4f);                    // a pilgrim
             break;
         case ST_HEARTH:
             if (st.cx == 0 && st.cy == 0 && s.level == 1 && s.walkedM < 40) break;     // you wake alone
             if (frand01(h ^ 7u) < 0.3f && findActorKind(AK_PEDDLER) < 0) place(AK_PEDDLER, 2.4f, -2.f, 31);
             if (sflag(s, SF_KNIGHT_GUARD) && st.cx == 0 && st.cy == 0) place(AK_KNIGHT, -2.6f, 1.8f, 32);   // he keeps the first fire
             if (sflag(s, SF_WREN_FREE) && frand01(h ^ 9u) < 0.4f && findActorKind(AK_WREN) < 0) place(AK_WREN, 2.f, 2.6f, 33);
+            placePerson(st, si, 0, 1.0f, -1.8f, 0.55f);                   // whoever's sharing the fire tonight
+            placePerson(st, si, 1, -1.5f, -1.5f, 0.3f);
             break;
         case ST_RUIN:
             if (st.flags & KN_CLEARED) break;
@@ -229,6 +247,7 @@ static void populate(int si) {
             if (night) place(AK_HOLLOW, 4.f, 1.f, 54);
             break;
         case ST_STONE:
+            if (!night) placePerson(st, si, 0, 2.5f, -2.5f, 0.25f);      // someone copying what it says
             if (night && (frand01(h ^ 3u) < 0.18f || sflag(s, SF_MOTHS_FREED)) && findActorKind(AK_STAG) < 0) place(AK_STAG, 0.f, 6.f, 61);
             break;
         default: break;
@@ -269,7 +288,7 @@ static void wanderers(float dt) {
         if (L->wanderM < L->encounterAt) return;
         L->wanderM = 0.f;
         uint32_t h = hash32(s.walkedM * 2654435761u ^ L->delveSeed);
-        L->encounterAt = 45.f + frand01(h) * 35.f;
+        L->encounterAt = 45.f + frand01(h) * 35.f + (companionHas(SV_LIGHT) ? 20.f : 0.f);   // (a lantern beside you keeps them further off)
         if (distTo(L->near[1].x, L->near[1].y) < 40.f) return;   // the chamber has its own
         float ang = L->yaw + (frand01(h ^ 1u) - 0.5f) * 0.5f;
         float r = frand01(h ^ 3u);
@@ -318,6 +337,17 @@ static void wanderers(float dt) {
 
 static void ferry(float dt) {
     (void)dt;
+    // water too wide for a bridge on a way near you: there's a dock, and Maudlin is at it (or on her way to it)
+    float nx, ny, fx, fy, fyaw;
+    L->dockOn = rpgFerryDock(nx, ny, fx, fy, fyaw);
+    if (L->dockOn) {
+        L->dockNx = nx; L->dockNy = ny; L->dockFx = fx; L->dockFy = fy; L->dockYaw = fyaw;
+        L->dockLen = sqrtf((fx - nx) * (fx - nx) + (fy - ny) * (fy - ny));
+        const int m = findActorKind(AK_FERRY);
+        if (m < 0) spawnActor(AK_FERRY, nx, ny, -1, hash32((uint32_t)(int)(nx * 7.f) ^ (uint32_t)(int)(ny * 13.f) ^ 0xD0Cu));
+        else { L->actors[m].homeX = nx; L->actors[m].homeY = ny; }
+        return;
+    }
     if (L->ferryM < 260.f || g_scene.lakeNear < 0.45f || findActorKind(AK_FERRY) >= 0) return;
     L->ferryM = 0.f;
     float ang = L->yaw + 0.5f;
@@ -335,6 +365,7 @@ static void shoot(float x0, float y0, float x1, float y1, uint8_t kind) {
         return;
     }
 }
+void actorShoot(float x0, float y0, float x1, float y1, uint8_t kind) { shoot(x0, y0, x1, y1, kind); }
 
 void actorFell(int i) {
     Actor& a = L->actors[i];
@@ -357,10 +388,10 @@ void actorFell(int i) {
             uint8_t n = speciesNiche(a.species);
             if (n == 5) bagAdd(rollGear(a.seed ^ 0xE1u, 4, (a.seed >> 3) % 2u ? 1 : 3), true);       // a land's elite leaves something masterful
             else if (n == 0 || n == 1) { Gear p = {(uint8_t)(n == 0 && (a.seed & 1u) ? GB_HORN : GB_PELT), 0, (uint8_t)((a.seed >> 5) % 3u), 0, (uint16_t)a.seed};
-                                         if (frand01(a.seed ^ 0xBE1u) < 0.45f + mastery(SK_BEASTLORE) * 0.1f) bagAdd(p, true); }
+                                         if (frand01(a.seed ^ 0xBE1u) < 0.45f + mastery(SK_BEASTLORE) * 0.1f + (companionHas(SV_TRACK) ? 0.25f : 0.f)) bagAdd(p, true); }   // (a hunter skins it clean)
         }
     }
-    questEvent(O_KILL, 1, a.x, a.y, a.kind);
+    questEvent(O_KILL, 1, a.x, a.y, a.kind == AK_BEAST ? (uint32_t)a.kind | ((uint32_t)(uint8_t)a.species << 8) : (uint32_t)a.kind);   // (a beast: which species)
     if (a.kind == AK_RAIDER) { repChange(FA_WARDENS, 2); if (a.folkVar == 1) repChange(FA_CHOIR, 3); }
     if (a.kind == AK_BEAST) {
         uint8_t n = speciesNiche(a.species);
@@ -370,7 +401,7 @@ void actorFell(int i) {
         if (n == 5) { note("THE %s IS DEAD. THE LAND IS QUIETER.", a.name); gainGlimmer(80, nullptr); rpgSave(); }
     }
     if (a.kind == AK_HOLLOW || a.kind == AK_MOTHWRAITH) repChange(FA_HOLLOW, -2);
-    if (a.person) { PersonMem* m = personMemById(a.person); if (m) m->flags |= PM_DEAD; repChange(ROLES[a.role].faction, -25); }
+    if (a.person) { PersonMem* m = personMemById(a.person); if (m) m->flags |= PM_DEAD; repChange(ROLES[a.role].faction, -25); companionOpinion(OP_KILLFOLK); }
     hx::fishSnap();
     sfxBump(BUMP_TREE);
     dirty();
@@ -400,6 +431,7 @@ static void playerSwing(int i, float dist) {
     if (!a.aggro && mastery(SK_STEALTH) >= 2) { dmg *= 2.f; note("AN UNSEEN BLOW"); }
     if (L->s.stamina < 5.f) dmg *= 0.6f;                     // swinging on empty
     if (L->s.equipW == IT_FISTS) dmg *= 0.7f;
+    else if (L->sharpN) dmg *= 1.2f;                         // the edge your companion put on it
     if (frand01(r ^ 5u) < luck() * 0.4f) { dmg *= mastery(SK_OMENS) >= 3 ? 3.f : 1.6f; hx::fishHookSet(); }
     {   // what the thing in your hand is made of, and what's been worked into it
         uint8_t ref = L->s.equipW; Gear none = {0, 0, 0, 0, 0};
@@ -419,18 +451,27 @@ static void playerSwing(int i, float dist) {
     a.aggro = true;
     practice(w.skill, 0.8f + dmg * 0.12f);
     (void)dist;
-    if (a.kind == AK_KNIGHT && sflag(L->s, SF_KNIGHT_DUEL) && a.hp < a.hpMax * 0.25f) {   // the knight yields
-        a.hostile = false; a.aggro = false; a.yielding = true; L->combat = -1;
+    actorAfterHit(i);
+}
+
+// after any blow, bolt or burn: the knight yields at a quarter (whatever struck him); what isn't a foe flees rather than
+// dies; what falls, falls, and its place is checked for quiet (a lair cleared with fire is as cleared as one with steel)
+void actorAfterHit(int i) {
+    Actor& a = L->actors[i];
+    if (!a.on || a.deathT > 0.f) return;
+    const KindDef& k = kindOf(a);
+    if (a.kind == AK_KNIGHT && sflag(L->s, SF_KNIGHT_DUEL) && a.hp < a.hpMax * 0.25f) {
+        if (a.hp < 1.f) a.hp = 1.f;
+        a.hostile = false; a.aggro = false; a.yielding = true; a.calmT = 0.f; L->combat = -1;
         L->s.sflags &= ~(1u << SF_KNIGHT_DUEL);
         L->s.met[AK_KNIGHT] = 70;
         talkOpen(i);
         return;
     }
-    if (a.hp <= 0.f) {
-        if (!k.foe && !isFolk(a.kind)) { a.hp = 1.f; a.hostile = false; a.aggro = false; L->combat = -1; note("%s FLEES", a.name); a.deathT = 0.001f; return; }
-        actorFell(i);
-        checkCleared(a.site);
-    }
+    if (a.hp > 0.f) return;
+    if (!k.foe && !isFolk(a.kind)) { a.hp = 1.f; a.hostile = false; a.aggro = false; if (L->combat == i) L->combat = -1; note("%s FLEES", a.name); a.deathT = 0.001f; return; }
+    actorFell(i);
+    checkCleared(a.site);
 }
 
 static void foeSwing(int i, float dist) {
@@ -446,7 +487,19 @@ static void foeSwing(int i, float dist) {
     if ((r % 100u) >= (uint32_t)hit) return;
     float dmg = (k.dmin + frand01(r ^ 2u) * (k.dmax - k.dmin)) * scaleDmg();
     (void)dist;
+    if (companionCovers(dmg)) return;                        // the one beside you takes it
     hurtPlayer(dmg, a.kind);
+}
+// a foe that's busy with your companion swings at them instead (they're knocked down, never killed)
+static void foeSwingCompanion(int i, int fi) {
+    Actor& a = L->actors[i];
+    const KindDef& k = kindOf(a);
+    a.actT = 0.4f;
+    if (k.reach > 4.f) shoot(a.x, a.y, L->actors[fi].x, L->actors[fi].y, 3);
+    uint32_t r = hash32((uint32_t)(L->t * 1000.f) * 2246822519u ^ a.seed);
+    float hit = 70.f - companion().evade;
+    if ((r % 100u) >= (uint32_t)(hit < 15.f ? 15.f : hit)) return;
+    companionHurt((k.dmin + frand01(r ^ 2u) * (k.dmax - k.dmin)) * scaleDmg());
 }
 
 // ------------------------------------------------------------------------------------------------ tick
@@ -461,6 +514,7 @@ void actorsTick(float dt) {
     wanderers(dt);
     ferry(dt);
     followUpdate(dt);                                        // the one walking with you: here, or on their way
+    companionTick(dt);                                       // and what they do: mend, forage, keep watch, say their piece
     for (int i = 0; i < 4; i++) if (L->shots[i].on && (L->shots[i].t += dt) > L->shots[i].dur) L->shots[i].on = false;
     if (L->pAct > 0.f) L->pAct -= dt;
 
@@ -476,7 +530,7 @@ void actorsTick(float dt) {
         if (a.calmT > 0.f) { a.calmT -= dt; if (a.calmT <= 0.f) a.calmT = 0.f; }
         else if (a.calmT < 0.f) {                            // burning (ember)
             a.calmT += dt; a.hp -= 1.6f * dt;
-            if (a.hp <= 0.f && a.deathT <= 0.f) { actorFell(i); continue; }
+            if (a.hp <= 0.f || (a.kind == AK_KNIGHT && a.hp < a.hpMax * 0.25f)) { actorAfterHit(i); if (!a.on || a.deathT > 0.f) continue; }
         }
         if (a.deathT > 0.f) { a.deathT += dt; if (a.deathT > 1.2f) despawnActor(i); continue; }
         float dx = s.px - a.x, dy = s.py - a.y, d = sqrtf(dx * dx + dy * dy);
@@ -490,6 +544,12 @@ void actorsTick(float dt) {
                 dirty();
             }
             uint8_t niche = speciesNiche(sp);
+            static uint32_t s_warned = 0;
+            if (niche == 2 && !a.hostile && d < 13.f && s_warned != a.seed && companionHas(SV_WARN | SV_LIGHT | SV_SCOUT)) {   // someone with you sees it first
+                s_warned = a.seed; a.hostile = true;
+                if (companion().creature) noteLong("THE %.14s FREEZES, STARING AT %s", s.fol.name, a.name);
+                else { char fn[12]; int c = 0; while (s.fol.name[c] && s.fol.name[c] != ' ' && c < 11) { fn[c] = s.fol.name[c]; c++; } fn[c] = 0; noteLong("%s: STOP. THERE'S A %.16s IN THERE", fn, a.name); }
+            }
             if (niche == 2 && !a.hostile && d < 4.5f * (1.f - mastery(SK_STEALTH) * 0.15f)) { a.hostile = true; a.aggro = true; note("%s STRIKES FROM HIDING", a.name); if (L->combat < 0) { L->combat = i; L->target = i; } hx::heartbeat(); }
             if (niche == 0 && !a.hostile && a.calmT <= 0.f) {   // grazers keep their distance, and bolt if you rush them
                 float wary = (L->walkSpeed > 0.6f ? 11.f : 7.f) * (1.f - mastery(SK_BEASTLORE) * 0.12f - mastery(SK_STEALTH) * 0.08f);
@@ -510,6 +570,10 @@ void actorsTick(float dt) {
             if (a.kind == AK_MOTHWRAITH) reach = 11.f;
             if (d < reach) {
                 a.aggro = true;
+                if (a.kind == AK_CUTPURSE && !a.yielding && companionHas(SV_WATCH)) {   // the watch walks with you: they think better of it
+                    a.hostile = false; a.aggro = false; a.deathT = 0.001f; if (L->target == i) L->target = -1;
+                    noteLong("THE CUTPURSE SEES WHO YOU'RE WITH, AND THINKS BETTER OF IT"); continue;
+                }
                 if (a.kind == AK_CUTPURSE && !a.yielding) { a.yielding = true; L->target = i; talkOpen(i); continue; }   // "your purse or your life"
                 if (L->combat < 0) { L->combat = i; L->target = i; hx::heartbeat(); }
             }
@@ -517,13 +581,20 @@ void actorsTick(float dt) {
         if (a.aggro && d > 30.f) { a.aggro = false; if (L->combat == i) L->combat = -1; }
         // moving
         float vx = 0.f, vy = 0.f;
-        if (a.follows) followStep(a, dt, vx, vy);                 // walking with you
+        if (a.follows) { if (!companionStep(a, i, dt, vx, vy)) followStep(a, dt, vx, vy); }   // at your side in a fight; otherwise walking with you
         else if (a.aggro && a.hostile && L->ui != UI_TALK) {
+            // whoever it's fighting: you, or your companion if they're on it and nearer
+            float tdx = dx, tdy = dy, td = d; int fi = -1;
+            if (companionEngaged(i)) {
+                fi = followerSlot();
+                const float fdx = L->actors[fi].x - a.x, fdy = L->actors[fi].y - a.y, fd = sqrtf(fdx * fdx + fdy * fdy);
+                if (fd < d) { tdx = fdx; tdy = fdy; td = fd; } else fi = -1;
+            }
             float want = k.reach > 4.f ? k.reach * 0.75f : k.reach * 0.85f;   // melee foes hold just inside their reach
-            if (d > want && d > 0.01f) { float sp = k.speed * dt; if (sp > d - want) sp = d - want; vx = dx / d * sp; vy = dy / d * sp; }
-            else if (k.reach > 4.f && d < want * 0.6f && d > 0.01f) { vx = -dx / d * k.speed * 0.5f * dt; vy = -dy / d * k.speed * 0.5f * dt; }
+            if (td > want && td > 0.01f) { float sp = k.speed * dt; if (sp > td - want) sp = td - want; vx = tdx / td * sp; vy = tdy / td * sp; }
+            else if (k.reach > 4.f && td < want * 0.6f && td > 0.01f) { vx = -tdx / td * k.speed * 0.5f * dt; vy = -tdy / td * k.speed * 0.5f * dt; }
             a.swingT += dt;
-            if (a.swingT >= k.interval && d <= k.reach + 0.3f) { a.swingT = 0.f; foeSwing(i, d); }
+            if (a.swingT >= k.interval && td <= k.reach + 0.3f) { a.swingT = 0.f; if (fi >= 0) foeSwingCompanion(i, fi); else foeSwing(i, d); }
             if (L->combat < 0) L->combat = i;
         } else if (!a.aggro) {
             // drift about home; folk amble, beasts graze, the named mostly stand
@@ -590,7 +661,7 @@ int actorUnder(int x, int y) {
 
 void targetPick(int x, int y) {
     float best = 1e9f; int pick = -1;
-    auto consider = [&](int id, float rx, float ry, float hgt, float halfW) {
+    auto consider = [&](int id, float rx, float ry, float hgt, float halfW, float bias = 0.f) {
         float sx, by, ty;
         if (!renderProject(rx, ry, hgt, sx, by, ty)) return;
         float cx = sx * 2.f, cy = (by + ty), hh = (by - ty);           // panel pixels (the fb is doubled)
@@ -598,7 +669,7 @@ void targetPick(int x, int y) {
         float ddx = fabsf(x - cx) - hw, ddy = fabsf(y - cy) - hh;
         float dd = fmaxf(ddx, 0.f) + fmaxf(ddy, 0.f);
         if (dd > 8.f) return;                                         // on it, or very nearly: a tap elsewhere is for the rod
-        float score = dd + sqrtf(rx * rx + ry * ry) * 0.25f;
+        float score = dd + sqrtf(rx * rx + ry * ry) * 0.25f + bias;
         if (score < best) { best = score; pick = id; }
     };
     for (int i = 0; i < MAX_ACTORS; i++) {
@@ -611,10 +682,17 @@ void targetPick(int x, int y) {
         const Site& st = L->near[i];
         float d = distTo(st.x, st.y);
         if (d > 32.f) continue;
-        consider(100 + i, st.x - L->s.px, st.y - L->s.py, st.kind == ST_TOWER ? 9.f : st.kind == ST_HEARTH ? 1.2f : 3.f, 0.5f);
+        consider(100 + i, st.x - L->s.px, st.y - L->s.py, st.kind == ST_TOWER ? 9.f : st.kind == ST_HEARTH ? 1.2f : 3.f, 0.5f, isSettlement(st.kind) ? 2.f : 0.f);
+    }
+    for (int i = 0; i < buildingCount(); i++) {                       // a house, the inn, a barn, a well, a field: named when tapped
+        const Building& b = buildingAt(i);
+        const float rx = b.x - L->s.px, ry = b.y - L->s.py;
+        if (rx * rx + ry * ry > 40.f * 40.f) continue;
+        consider(300 + i, rx, ry, b.height, fminf(1.4f, b.halfW / fmaxf(b.height, 0.5f)));
     }
     float shx, shy;
     if (rpgShadeView(shx, shy)) consider(200, shx, shy, 1.2f, 0.5f);
+    if (pick >= 300) { buildingPick(pick - 300); pick = 300; if (L->target == 300) { hx::fishTick(0.25f); return; } }
     if (pick >= 0 && pick != L->target) { L->target = pick; hx::fishTick(0.25f); }
     else if (pick < 0 && L->target >= 0 && L->combat != L->target) L->target = -1;
 }
@@ -663,6 +741,12 @@ void buildChips() {
         return;
     }
     if (L->target == 200) { float x, y; if (rpgShadeView(x, y)) add(V_RECLAIM, "RECLAIM", Y, 3.f, sqrtf(x * x + y * y), nullptr); else L->target = -1; return; }
+    if (L->target == 300) {                                  // a building: the inn has beds; the rest aren't open yet
+        Building b; if (!buildingPicked(b)) { L->target = -1; return; }
+        if (b.type == ::mantis::OBJ_HUT && b.nth == 0 && b.site >= 0 && b.site < L->nNear && L->near[b.site].kind == ST_TOWN)
+            add(V_REST, "INN (8)", B, 12.f, distTo(b.x, b.y), rpgInCombat() ? "NOT NOW" : nullptr);
+        return;
+    }
     int si = L->target - 100;
     if (si >= L->nNear) { L->target = -1; return; }
     const Site& st = L->near[si];
@@ -751,7 +835,7 @@ void runVerb(uint8_t v) {
                 practice(SK_OMENS, 10.f); practice(SK_BEASTLORE, 6.f);
                 s.sflags |= 1u << SF_STAG_SEEN;
                 healPlayer(hpMax());
-                sayLine("THE PALE STAG", "IT REGARDS YOU FOR A LONG MOMENT. THE WORLD HOLDS ITS BREATH. THEN IT IS SIMPLY NOT THERE.");
+                sayLine("THE PALE STAG", "IT REGARDS YOU FOR A LONG MOMENT. NOTHING IN THE GRASS MOVES. THEN IT IS SIMPLY NOT THERE.");
                 a.deathT = 0.001f;
                 rpgSave();
                 return;
@@ -760,11 +844,12 @@ void runVerb(uint8_t v) {
                 if (a.kind == AK_KNIGHT) s.sflags |= 1u << SF_KNIGHT_DUEL;
                 else if (a.kind == AK_BEAST && speciesNiche(a.species) != 4) {
                     const KindDef& bk = kindOf(a);
-                    if (bk.hp < 14.f) { a.hurtT = 0.5f; L->target = L->target; }   // small things only run
+                    if (bk.hp < 14.f) a.hurtT = 0.5f;                       // small things only run
                     note("THE %s %s", a.name, bk.hp < 14.f ? "STARTLES" : "TURNS ON YOU");
                 }
                 else if (!kindOf(a).foe && !a.hostile) {
                     note("%s CRIES OUT", a.name);
+                    companionOpinion(OP_WRONGED);
                     if (isFolk(a.kind)) for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].site == a.site) L->actors[i].hostile = true;
                     s.met[a.kind] = 1;
                 }
@@ -779,6 +864,7 @@ void runVerb(uint8_t v) {
         gainGlimmer((int)s.shadeGlimmer, "RECLAIMED"); s.shadeGlimmer = 0; L->target = -1; rpgSave(); return;
     }
     int si = L->target - 100;
+    if (L->target == 300) { Building b; si = buildingPicked(b) ? b.site : -1; }   // (the inn's beds are the town's)
     if (si < 0 || si >= L->nNear) return;
     Site& st = L->near[si];
     switch (v) {
@@ -800,6 +886,7 @@ void runVerb(uint8_t v) {
             L->s.magicka = magickaMax();
             repChange(FA_CHOIR, 2);
             setSiteFlags(si, KN_PRAYED);
+            companionOpinion(OP_PRAY);
             sayLine(st.name, "YOU KNEEL. THE LANTERNS GUTTER AND STEADY. SOMETHING KIND HAS NOTICED YOU.");
             sfxMoment(MOMENT_TEMPLE);
             rpgSave();
@@ -817,6 +904,7 @@ void runVerb(uint8_t v) {
         case V_SEARCH: {
             uint32_t h = hash32(st.seed ^ 0x10070u);
             int g = 12 + (int)(h % 20u) + level() * 3;
+            if (companionHas(SV_LOCKS)) g = g * 3 / 2;               // someone who knows where people hide things
             gainGlimmer(g, "FOUND");
             static const uint8_t LOOT[6] = {IT_HONEY, IT_THORNBLADE, IT_ASHBOW, IT_LEATHER, IT_HAREFOOT, IT_ASHSTAFF};
             questEvent(O_SEARCH, 1, st.x, st.y, st.seed);
@@ -877,6 +965,7 @@ int rpgActorViews(ActorView* out, int max) {
         v.flip = k.side && a.faceX > 0.f;
         float al = a.fadeT < 1.f ? a.fadeT : 1.f;
         if (a.deathT > 0.f) al *= 1.f - a.deathT / 1.2f;
+        if (a.follows && L->compKnock > 0.f) al *= 0.5f;          // knocked down: they're out of it till the fight's over
         v.alpha = al;
         v.flash = a.hurtT > 0.f ? 1.f : 0.f;
         v.targeted = L->target == i;

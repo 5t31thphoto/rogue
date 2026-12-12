@@ -232,6 +232,7 @@ void loop() {
         }
         if (mantis::rpgTeleported(ny)) {                      // a ferry, a fall, a delve: the near field re-dreams around you
             currentYaw = ny; mantis::setYaw(ny);
+            totalDistance += mantis::rpgTeleportWalked();     // (poled across a lake: the dream moves on as if you'd walked it)
             mantis::fieldInit(currentYaw, totalDistance);
             mantis::rpgUpdate(0.001f, t, currentYaw, totalDistance, 0.f);
         }

@@ -25,7 +25,7 @@ int followerSlot() {
 
 bool canFollow(const Actor& a) {
     if (!a.on || a.deathT > 0.f || a.follows || a.hostile || a.aggro) return false;
-    if (a.kind == AK_BEAST) return a.calmT > 0.f && speciesNiche(a.species) != 4;   // a creature, while it's calm with you
+    if (a.kind == AK_BEAST) return a.calmT > 0.f || (speciesNiche(a.species) == 4 && !a.hostile);   // a creature calm with you; the small folk, if they like you
     return a.person != 0 && a.quest == 0;                        // anyone with a life of their own (not someone a tale needs where they are)
 }
 
@@ -36,10 +36,22 @@ static void remember(const Actor& a) {
     f.seed = a.seed; f.person = a.person;
     snprintf(f.name, sizeof f.name, "%s", a.name);
     f.hasLook = a.hasLook ? 1 : 0; f.look = a.look;
+    // where they're from, so the whole person can be rebuilt on the road (their life, their kin, what they fear)
+    Save::FolHome& h = L->s.folHome;
+    memset(&h, 0, sizeof h);
+    if (a.person && a.site >= 0 && a.site < L->nNear) {
+        const Site& st = L->near[a.site];
+        for (int k = 0; k < 8; k++) {
+            if (personAt(st.seed, st.kind, st.x, st.y, k).id != a.person) continue;
+            h.homeSeed = st.seed; h.hx = (int16_t)st.x; h.hy = (int16_t)st.y; h.homeKind = st.kind; h.slot = (uint8_t)k; h.valid = 1;
+            break;
+        }
+    }
 }
 
 void partWays() {
     Save::Follow& f = L->s.fol;
+    if (f.on && f.person) questsDropGiver(f.person);             // their own story waits for another time
     const int i = followerSlot();
     if (i >= 0) {
         Actor& a = L->actors[i];
@@ -48,6 +60,9 @@ void partWays() {
         note("%s GOES THEIR OWN WAY", a.name);
     } else if (f.on) note("%s GOES THEIR OWN WAY", f.name);
     memset(&f, 0, sizeof f);
+    memset(&L->s.folHome, 0, sizeof L->s.folHome);
+    L->compKnock = 0.f;
+    companionRefresh();
     dirty();
 }
 
@@ -56,8 +71,11 @@ void takeFollower(int slot) {
     Actor& a = L->actors[slot];
     if (!canFollow(a)) return;
     if (L->s.fol.on) partWays();                                 // one at a time
+    remember(a);                                                 // (before they leave their place: it's how their home is known)
     a.follows = true; a.site = -1; a.calmT = 0.f;
-    remember(a);
+    growthOf(a.person ? a.person : (a.seed ^ 0xC0000000u ^ (uint32_t)(uint8_t)a.species), true);
+    companionApplyLook(a, a.person ? a.person : (a.seed ^ 0xC0000000u ^ (uint32_t)(uint8_t)a.species));
+    companionRefresh();
     s_side = (a.seed & 1u) ? 1.f : -1.f;
     note("%s WALKS WITH YOU", a.name);
     hx::fishTick(0.3f);
@@ -77,6 +95,7 @@ static void rejoin() {
     snprintf(a.name, sizeof a.name, "%s", f.name);
     if (f.hasLook) { a.hasLook = true; a.look = f.look; }
     a.head = L->yaw; a.fadeT = 1.f;
+    companionRefresh();                                          // (their body as worked out, and what they've become, on them)
 }
 
 // where they want to be, and getting there (called from the actors' tick in place of their own wandering)

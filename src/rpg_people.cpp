@@ -49,7 +49,17 @@ Person personAt(uint32_t placeSeed, uint8_t placeKind, float px, float py, int s
     static const uint8_t TOWN[8] = {RO_INNKEEPER, RO_GUARD, RO_MERCHANT, RO_SMITH, RO_PRIEST, RO_SCHOLAR, RO_THIEF, RO_ELDER};
     static const uint8_t VILL[6] = {RO_FARMER, RO_WEAVER, RO_ELDER, RO_HUNTER, RO_MILLER, RO_FARMER};
     static const uint8_t FARM[3] = {RO_FARMER, RO_FARMER, RO_MILLER};
-    switch (placeKind) {
+    // travellers: who sits at a fire, kneels at a shrine, copies a stone, or is passing through
+    static const uint8_t TRAVEL[8] = {RO_HUNTER, RO_MERCHANT, RO_GUARD, RO_PRIEST, RO_SCHOLAR, RO_SMITH, RO_WEAVER, RO_THIEF};
+    static const uint8_t PILGRIM[6] = {RO_PRIEST, RO_PRIEST, RO_ELDER, RO_WEAVER, RO_FARMER, RO_SCHOLAR};
+    static const uint8_t STONEF[4] = {RO_SCHOLAR, RO_SCHOLAR, RO_PRIEST, RO_HUNTER};
+    p.away = personIsAway(placeKind, slot) ? 1 : 0;
+    if (p.away) {
+        if (placeKind == ST_SHRINE) p.role = PILGRIM[(h >> 1) % 6u];
+        else if (placeKind == ST_STONE) p.role = STONEF[(h >> 1) % 4u];
+        else p.role = TRAVEL[(slot + (h >> 1)) % 8u];
+        p.homeSeed = hash32(p.id ^ 0x40AEu); p.homeKind = ST_VILLAGE;    // from somewhere a long way back (a name, nothing near)
+    } else switch (placeKind) {
         case ST_TOWN: p.role = TOWN[slot % 8]; break;
         case ST_FARM: p.role = FARM[slot % 3]; break;
         case ST_MINE: p.role = RO_MINER; break;
@@ -65,8 +75,12 @@ Person personAt(uint32_t placeSeed, uint8_t placeKind, float px, float py, int s
         {WT_FACE, WT_LOST, WT_SKY}, {WT_PARCEL, WT_LOST, WT_THREAT}, {WT_GLOW, WT_KIN, WT_FACE}, {WT_FEUD, WT_KIN, WT_FEUD}, {WT_LOST, WT_PARCEL, WT_LOST}};
     p.want = WANT[p.role][(h >> 12) % 3u];
     dressPerson(p);
+    if (p.away && p.origin == OR_BORN && (h & 0x100u)) p.origin = OR_WAYFOLK;   // the road's own people
     personName(p.id, p.sex, p.culture, p.name, sizeof p.name);
     return p;
+}
+bool personIsAway(uint8_t placeKind, int slot) {
+    return placeKind == ST_HEARTH || placeKind == ST_SHRINE || placeKind == ST_STONE || slot >= 6;
 }
 
 void setLookPerson(Actor& a, const Person& p) {

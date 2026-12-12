@@ -113,7 +113,9 @@ void sceneUpdate(float t, float dt, float yaw, float distance, float speed, bool
     s.streamNear = follow(s.streamNear, sn, dt, 1.f);
     float fd = fieldNearestFalls();
     s.fallsNear = follow(s.fallsNear, fd < 60.f ? 1.f / (1.f + fd / 7.f) : 0.f, dt, 1.f);
-    bool wading = inStream(yaw, distance + 0.4f) || paddyAt(yaw, distance + 0.4f);
+    const bool inWet = inStream(yaw, distance + 0.4f) || paddyAt(yaw, distance + 0.4f);
+    const bool onPlanks = inWet && fieldOnDeck();               // (a bridge over the creek: boards underfoot)
+    bool wading = inWet && !onPlanks;
     bool onIce = biomeAt(distance).snow > 0.5f && lakeField(yaw, distance + 0.4f) > LAKE_T;
     bool shore = lakeField(yaw, distance + 2.5f) > LAKE_T - 0.05f;
     s.snowy = here.snow; s.frogBoost = here.frogs; s.cuckoo = here.cuckoo; s.crows = here.crows; s.japan = here.japan; s.desert = here.desert; s.hush = here.hush; s.giant = here.giant; s.karst = here.karst; s.tundra = here.tundra; s.tropical = here.tropical;
@@ -123,7 +125,7 @@ void sceneUpdate(float t, float dt, float yaw, float distance, float speed, bool
     static float lastTod = 0.f;                                  // the temple bell rings once as the sun goes down
     if (s.japan > 0.5f && lastTod < 0.715f && s.tod >= 0.715f) sfxMoment(MOMENT_TEMPLE);
     lastTod = s.tod;
-    s.surface = onIce ? SURF_ICE : wading ? SURF_SPLASH : here.snow > 0.5f ? SURF_SNOW : (here.desert > 0.5f || s.oceanNear > 0.75f) ? SURF_SAND : shore ? SURF_MUD : s.rockNear > 0.65f ? SURF_STONE : s.forestNear > 0.5f ? SURF_FOREST : s.wet > 0.45f ? SURF_WET : SURF_GRASS;
+    s.surface = onIce ? SURF_ICE : onPlanks ? SURF_STONE : wading ? SURF_SPLASH : here.snow > 0.5f ? SURF_SNOW : (here.desert > 0.5f || s.oceanNear > 0.75f) ? SURF_SAND : shore ? SURF_MUD : s.rockNear > 0.65f ? SURF_STONE : s.forestNear > 0.5f ? SURF_FOREST : s.wet > 0.45f ? SURF_WET : SURF_GRASS;
 
     // ---------- moments ----------
     uint32_t ds = s.daySeed;

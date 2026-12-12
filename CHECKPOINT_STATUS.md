@@ -1,5 +1,249 @@
-# Rogue Mantis: checkpoint 0.5.9 status
+# Rogue Mantis: checkpoint 0.7.0 status
 
+0.7.0: followers, built to docs/FOLLOWERS.md Part 2 (all six steps), and travellers to meet. Save v10 (v7-v9 saves
+load; what's new starts empty).
+
+* **What a companion can do comes from who they are** (`src/rpg_companion.cpp`). Their role, what's in their hands and
+  on their back, build, age, years at the trade, traits, scars, culture, origin, love, fear and habits are read into
+  nine hidden qualities: grit, aim, nerve, mending, lore, woodcraft, hands, tongue, shadow. The fight and the services
+  come from those. Nothing is shown as a number.
+* **They fight at your side.** Each one meets a fight in one of four ways:
+  * fights in close;
+  * shoots from behind you, if they carry a bow and can aim;
+  * steps between you and the foe, if they have a shield, or are kind and brave (they take some blows meant for you);
+  * keeps clear, and mends you if they can, if they're timid or have nothing to fight with.
+
+  What they hold decides what their blow does:
+  * a spear holds the foe off;
+  * a pitchfork shoves it away;
+  * a scythe takes the foe beside it too;
+  * a hammer or pick staggers;
+  * a knife backstabs;
+  * a staff trips.
+
+  Better metal hits harder, and silver or piety tells against Hollows. Their fear makes them falter: half their blows
+  don't come, and they say so. A foe that's busy with them swings at them. A hard knock puts them down, dimmed, until
+  the fight is over, then they get up. They never die, never turn on you, and never raise a hand against people. You
+  can't hit them.
+* **Services, unasked**, each from their trade or their kit:
+  * a priest mends you;
+  * an innkeeper presses a draught on you when you're badly hurt, and cooks at the fire;
+  * a smith puts an edge on your blade (+20% for three fights);
+  * a hunter finds tracks to lairs and skins cleaner;
+  * a basket-carrier forages;
+  * a pack or sack means stamina comes back faster;
+  * a lantern keeps the dark's tenants further off underground;
+  * a scholar reads stones aloud, names a foe's weakness and inks places on your map;
+  * a merchant or fence gets better prices, and a fence finds more when you search;
+  * a weaver stitches you up after a fight;
+  * an elder remembers old roads;
+  * the watch sees off cutpurses and spots ambushes;
+  * a bird-knower warns you of lurkers before they strike.
+
+  When you're hurt, TALK offers "SEE TO THESE CUTS?" or "ANYTHING TO DRINK?". A merchant offers "WHAT ARE YOU
+  CARRYING?".
+* **Voice and opinions.** Now and then they speak on the road, when the moment fits who they are:
+  * the one who fears deep water by a lake;
+  * the storm-lover in a storm;
+  * the salt-thrower on the road;
+  * their want, still wanting.
+
+  They notice what you do. The kind are hurt if you wrong someone, and pleased if you spare. The pious kneel when you
+  pray. Killing a person costs dearly with all of them, and most with a guard. Their regard grows as you walk together.
+  If it falls far enough, or they've been knocked down too often, they go home after a night's sleep (never in anger).
+  A silver tongue beside you helps speech checks.
+* **Their own story.** Once you've walked a while and they think well enough of you, they say there's something
+  they'd like to ask. TALK then offers "SOMETHING ON YOUR MIND?". Eleven threads, chosen from their life:
+  * walk west (hope: the sea, the edge of the dream);
+  * learn to read (a primer from a ruin, then a stone);
+  * the Pale Stag (a stone circle after dark);
+  * face the place they fear (the lair's keeper, or the dark under the hills);
+  * stand against the foe they fear (three of them);
+  * a lost sibling, with their own name and face, in a far village;
+  * a spouse's grave at a shrine;
+  * their trade's masterwork;
+  * a hunter's cloak from two of the land's hunters;
+  * a field of their own (a deed in a ruin);
+  * who they were (dream-washed: the stones name a place).
+
+  The end of each one changes them, visibly and for good, and the roster keeps it if you part and meet them again:
+  * a book in hand;
+  * a flower;
+  * a fur cloak and an ebony bow;
+  * steel or silver;
+  * the weary look gone;
+  * the fear gone;
+  * an omen (luck in fights).
+
+  The one who gets a field stays home. Visit them and there's supper and a full rest, once a night. Up to six
+  companions are remembered.
+* **Creature followers** read the species roll:
+  * grazers carry and keep clear;
+  * hunters fight and track;
+  * fliers scout, harry, and see ambushes;
+  * lurkers ambush (a double first strike);
+  * horns or antlers charge;
+  * tusks gore;
+  * a club tail staggers;
+  * a shell takes blows for you;
+  * many eyes warn of lurkers;
+  * a night species dozes by day.
+
+  The small folk can follow now. They talk, tell rumours and remember roads.
+* **Travellers.** More people to meet, without crowding the 8 actor slots:
+  * someone is often sharing the fire at a hearth (one most nights, sometimes two);
+  * a pilgrim kneels at shrines;
+  * someone is copying a standing stone by day;
+  * a passer-through visits each village, farm and town (two in towns).
+
+  They are hunters, pedlars, sellswords, pilgrims, scholars, tinkers, weavers and fences, which brings fences into
+  the game for the first time. Each is a whole person, from the same seed every time, so the same tinker keeps
+  turning up at "their" fire. Each has their own way of introducing themselves and their own life story ("I'M FROM
+  [far village]. IT'S A LONG WAY BACK..."), offers deeds, and can follow you. A traveller who gave you a deed is
+  always there to hear you finished it. A traveller is only placed when two actor slots are free.
+* Long companion lines break across two note slips instead of being cut off.
+
+## 0.6.6
+
+0.6.6: buildings are named when tapped; hurting verbs sit left of a target, the rest right. docs/FOLLOWERS.md holds
+the whole character recipe as the code rolls it, and the follower proposal built on it.
+
+* **Buildings.** Tap a house, the inn, a barn, a well or a field. Village houses belong to the people of the place by
+  slot ("SUZU'S HOUSE / SUZU TANI, FARMER"; a miller's MILL, a hunter's LODGE, a weaver's LOOM-HOUSE, THE ELDER'S
+  HOUSE). A town's inn has its own name and its INN chip; then THE SMITHY, THE MERCHANT'S, THE WATCH HOUSE, THE CHAPEL,
+  each with its keeper. A farm's farmhouse, its barn and its fields (barley, beans, oats, cabbages, flax, turnips). A
+  house whose keeper is dead: "SHUT. NOBODY KEEPS IT NOW". (`buildingName` and friends in `rpg_world.cpp`; the
+  buildings are recorded as they're pinned.)
+* **Verbs by side.** ATTACK and a readied bolt go to the target's left; GREET, TRADE, TALK and the rest to its right.
+
+## 0.6.5
+
+0.6.5: Ilsabet can be found, the compass follows a deed that has no place, and undefined behaviour is out of the hashes.
+
+* **Ilsabet.** She only ever walks by night. Before you've met her she now comes to any village or town you're in after
+  dark (she used to be placed only when a village first filled with people, so if you were already there at
+  nightfall she never came). Once she's waiting on you (the moths, then the sky), the deed remembers the village
+  where you met her: she's there by night when you come within 40 m, or at any fire or village you stand by. The
+  compass points to that village ("ILSABET, AFTER DARK"), and the journal says "A VILLAGE, AFTER DARK".
+* **Following a deed with no place.** Choosing a deed like "catch three moths by night" used to leave the compass on
+  whatever it pointed at before (it has nowhere to point). Now its slip shows that deed and "ANYWHERE WILL DO", and no
+  other pin takes the big pin.
+* **Signed overflow in five hashes** (the world's sites, the bestiary, road dirt, the journal's parchment and the map's
+  wash): an int times 73856093 overflows, which C++ lets the compiler assume never happens. Now unsigned: the same
+  numbers bit for bit, so every world is generated as before, but nothing for the optimiser to break.
+
+## 0.6.4
+
+0.6.4: the game code read through, file by file (quests, world, actors, journal and HUD, interior, progression,
+items, lore, delves, the main loop), and what was wrong fixed. The zip no longer carries `.github`.
+
+* **The mine was flooded.** Underground, the surface's lakes, sea, creeks and paddies were still drawn and still
+  stopped you (the renderer and the step check never asked whether you were underground). Now one switch
+  (`universeSetDry`) dries every water field while you're below, set and cleared on the way down, the way up and a
+  fall; the renderer's own creeks and its ground cache know it too.
+* **Declined work left marks on your map.** Asking for work found the place and marked it as a deed's, whether you
+  took the work or not (the comment said the mark was taken back off; nothing did). Every refused offer left a red
+  deed-place on the map, and those were carried into every new world after a fall. Now an offer's place is marked
+  only when you take it.
+* **Clearing a lair with magic didn't clear it.** Moth Bolt, Ember and Frost kills (and burning to death) never
+  checked whether the place was now quiet, so "clear" deeds waited forever. Spells also killed the knight outright
+  in his duel instead of letting him yield. Blows, spells and burning now go through one path (`actorAfterHit`).
+* **A finished deed kept the compass.** Finishing the deed you followed left the compass pointed at its empty slot,
+  and the next deed to land there was followed without your choosing. Finishing or losing a deed now lets go of it.
+* **A deed's people could be pushed out of the world.** With every place for a person taken, the farthest idle one
+  made room, and that could be a rival or a pleading keeper a deed needed (who then came back and pushed someone
+  else out). They, and whoever you've picked, are never the ones to go.
+* **Long answers were cut short.** With two or more answers each had half the width (22 letters): "HE MISSES YOU.
+  COME HOM", "IT'S CURSED. DON'T TOUC". When an answer won't fit, the answers now sit one to a row, whole.
+* **A rumour could name the wrong place.** With the journal full of visited places, a rumour couldn't be written
+  down but was told anyway, about whichever place was last in the journal. Now nobody tells you one they can't give.
+* **Small things.** A semicolon the font can't draw (a book in the tower); the compass called your lost glimmer
+  "YOUR GLIMMER" where the map and the target say "YOUR LOST GLIMMER"; the journal now repaints when a deed moves on
+  while it's open.
+
+## 0.6.3
+
+0.6.3: the bridge and ferry code read through line by line and cross-checked; what was wrong is fixed.
+
+* **Wading was a hole.** "Never trapped in water" let you walk anywhere once you stood in it, so if a dock's deck ever
+  went from under you, you could stroll across the lake. Now, in water, you can only step where it's shallower, or
+  onto a deck.
+* **Maudlin no longer appears inside you on landing.** After a crossing the far dock becomes the near one and she's
+  placed at its end, which was exactly where you were set down. She now waits half a metre from the end of her
+  dock; you're set down two metres in from the end of the far one, so she's behind you, by the water, for the way back.
+* **The water's width is judged from far enough off.** The survey now reads 80 m each way (was 60), so water too
+  wide to bridge is seen as such before you reach it, not shown as a bridge that turns into docks as you come.
+* **A save right after a crossing is right.** The crossing saves at once; the journey's distance and the way you
+  face are now set before that save, not a frame later.
+* **Planks underfoot.** On a bridge over a creek your steps knock on boards; they no longer splash.
+* **No cost when there's no water.** The shore check asks about decks only when a feeler finds water.
+
+## 0.6.2
+
+0.6.2: water too wide to bridge gets a dock on each shore and Maudlin Reed to pole you across, free. Bridges stay under
+24 m. The water is still never moved.
+
+* **Narrow water (up to 24 m across a way): a bridge**, as in 0.6.1.
+* **Wide water: two docks and a ferry.** A 5 m dock runs out from each shore along the way, and the open water between
+  has no deck. Maudlin waits at the end of the near dock (she walks over if she's already about). At a dock her
+  first line is new and the first option is ACROSS (FREE); her paid trips to the first hearth and the tower are
+  still offered after it. Across sets you down at the end of the far dock facing on, and the journey counts the
+  water as walked, so the dream carries on as it would have on foot (the lake doesn't reappear ahead of you).
+* **How a way knows its water.** Each near way is surveyed along its middle, a metre at a time, 32 metres a frame
+  (a fixed cost), round and round; a way still near after the road list is rebuilt keeps its survey. The middle of
+  a way is the one line the dream holds still as you walk it. Off to the sides its water reshapes as you approach,
+  so: any water on a way is decked (a bridge, a boardwalk where a shore laps the edge, the docks) except the open
+  stretch of water too wide to bridge. Drawing (`render_rogue.inc`) and walking (`fieldStep`) ask the same question
+  (`rpgDeckAt`), so what you see is what you can walk.
+* **Never trapped in water.** If the dream ever leaves you standing in water off any deck (after a crossing, a
+  ferry, a waking), you can always wade out.
+* **The shore's feelers follow the deck.** The shore check's outer feelers fan wider than a footbridge; when the
+  line straight ahead is on a deck they no longer stop you. Step off the side and the water still does.
+
+## 0.6.1
+
+0.6.1: every way that meets water crosses it on a bridge. The water is as it always was.
+
+* **Bridges.** Where a road, lane, path or footpath runs over a lake, pond or creek, a plank deck carries it across:
+  boards a hand's breadth wide, gaps between them, a dark rail along each side with a post every two metres. A deck
+  is at least 1.5 m wide (a road's is the road's width), so you can keep to it while walking. `render_rogue.inc`.
+* **You can walk it.** The shore stops you as before everywhere except on a deck (`rpgOnBridge`, hooked into
+  `fieldStep` through `fieldSetBridgeTest`). Step off the side and the water stops you, like any bridge. Drawing and
+  walking use the same width (`rpgDeckHalf`).
+* Lakes still come from the dream's own field and are not moved, shrunk or dried for a way.
+
+## 0.6.0
+
+0.6.0: the journal's map reads as a map, every thread can be finished, and the writing has been gone over line by
+line. CI no longer runs host tests: it goes from the payload straight to the firmware build.
+
+* **CI.** The host-test step is gone from `.github/workflows/ci.yml`. Nothing but the firmware compile can stop a
+  build. The host tests stay in `tools/host` as the developer's own checks.
+* **The map** (`drawMapPage` in `src/rpg_ui.cpp`, `rpgMapWays` in `src/rpg_world.cpp`).
+  * The ways you know are drawn between the places you know, by the same rule the world lays them: a road wide and
+    dark, a lane, a dashed path, a dotted footpath (the old way to the tower is one).
+  * Names are placed, not stamped: most important first (the deed you follow, towns and the tower, villages, other
+    places, farms and hearths, rumours), each tried in eight spots round its mark and left off if it would lie on
+    another name, another mark, you, or the compass rose. From far off only towns, villages and the tower are named.
+  * Names are knocked out of the land with a paper halo, and every inked place sits on a small clearing.
+  * The deed you follow is a red flag with a ring, its place named in red. Off the edge, a red pointer on the edge
+    shows the way and how far.
+  * The land is washed: sampled every 8 px and blended, octant into octant, with the paper's tooth on top. No more
+    stair-stepped blocks. Rumour rings are drawn lighter so they sit behind what's known.
+  * A neat-line frames the map; under it, the zoom buttons and a scale bar (10 m to 5 km) replace "PLACES KNOWN".
+* **Every thread can be finished.** The quest audit (`QAUDIT=1`, host only) plays 60 radiant errands (every want,
+  complication and choice) and all four authored threads in one journey: all finish.
+* **Writing.** Stock phrases are gone ("YOU'RE A MARVEL", "YOU'VE DONE WHAT NONE OF US COULD IN A YEAR", "THERE'S
+  HOPE FOR US YET", "AFTER ALL THIS TIME", "I THOUGHT IT GONE FOREVER", "IN ANOTHER LIFE", "BIGGER INSIDE",
+  "THE WORLD HOLDS ITS BREATH", "THE WARDENS PAY THEIR DEBTS"). Three characters no longer share "I CAN SEE IT IN
+  YOUR FACE". Controls no longer sit inside a character's speech ("TARGET THE GATE").
+  * The news-of-kin payback now fits both ways the errand can go.
+  * The feud is "BAD BLOOD AT {PLACE}" (it named the wrong person, and ran past 40 characters).
+  * Villagers mention Ilsabet (villages, after dark) and the knight (the roads at dusk) until you've met them, so
+    both threads can be found without luck.
+  * Sketch errands tell you when you're there: "{PLACE}: PRESS A TO SKETCH IT".
+
+## 0.5.9
 0.5.9: input on its own clock, a frame builder that can't stall the frame, roads by destination, and the compass
 follows the quest you choose.
 

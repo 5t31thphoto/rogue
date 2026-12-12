@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 #include <stdlib.h>
 #ifndef HOST
 #include <Arduino.h>
@@ -47,18 +48,36 @@ void note(const char* fmt, ...) {
     for (char* c = nt.text; *c; c++) if (*c >= 'a' && *c <= 'z') *c -= 32;
     nt.t = 3.2f;
 }
+// a line too long for one slip: broken at a word across two (someone talking, mostly)
+void noteLong(const char* fmt, ...) {
+    if (!L) return;
+    char t[128];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    const int W = (int)sizeof(L->notes[0].text) - 1;
+    const int n = (int)strlen(t);
+    if (n <= W) { note("%s", t); return; }
+    int cut = W;
+    while (cut > W / 2 && t[cut] != ' ') cut--;
+    if (t[cut] != ' ') cut = W;
+    char a[64]; snprintf(a, sizeof a, "%.*s", cut, t);
+    note("%s", a);
+    note("  %.*s", W - 2, t + cut + (t[cut] == ' ' ? 1 : 0));
+}
 
 // ------------------------------------------------------------------------------------------------ the save (SD only)
 static const char* SAVE_PATH = "/rogue/save.bin";
 static bool saveValid(const Save& s) { return s.magic == SAVE_MAGIC && s.version == SAVE_VERSION && s.size == (uint16_t)sizeof(Save) && s.level >= 1; }
 static bool readSave(Save& out) {
     static const char* const TRY[2] = {"/rogue/save.bin", "/rogue/save.bin.bak"};
-    const size_t v7 = offsetof(Save, fol), v8 = offsetof(Save, track);  // older saves: everything up to what came after them
+    const size_t v7 = offsetof(Save, fol), v8 = offsetof(Save, track), v9 = offsetof(Save, folHome);  // older saves: everything up to what came after them
     for (int i = 0; i < 2; i++) {
         size_t got = 0;
         if (storageReadFile(TRY[i], (uint8_t*)&out, sizeof(Save), &got) && got == sizeof(Save) && saveValid(out)) return true;
         const bool old7 = got == v7 && out.version == 7 && out.size == (uint16_t)v7, old8 = got == v8 && out.version == 8 && out.size == (uint16_t)v8;
-        if ((old7 || old8) && out.magic == SAVE_MAGIC && out.level >= 1) {   // carried forward: what's new starts empty
+        const bool old9 = got == v9 && out.version == 9 && out.size == (uint16_t)v9;
+        if ((old7 || old8 || old9) && out.magic == SAVE_MAGIC && out.level >= 1) {   // carried forward: what's new starts empty
             memset((uint8_t*)&out + got, 0, sizeof(Save) - got);
             out.version = SAVE_VERSION; out.size = (uint16_t)sizeof(Save);
             return true;
@@ -200,6 +219,7 @@ bool rpgHold(int x, int y) {
     return followHold(x, y);
 }
 
+float rpgTeleportWalked() { if (!L) return 0.f; const float w = L->tpWalk; L->tpWalk = 0.f; return w; }
 bool rpgTeleported(float& yawOut) {
     if (!L || !L->teleport) return false;
     L->teleport = false;
@@ -255,8 +275,11 @@ void rpgNoteSketch() {
     else note("YOU SKETCH THE VIEW");
 }
 void rpgNoteMoment(uint8_t kind) {
-    if (!L || kind == MOMENT_INTRO || kind == L->lastMoment) return;
-    L->lastMoment = kind;
+    // the same sky can't count twice in a minute (it flickers at its edges), but an aurora tonight is a new aurora
+    static uint32_t lastAt = 0;
+    const uint32_t now = millis();
+    if (!L || kind == MOMENT_INTRO || (kind == L->lastMoment && now - lastAt < 60000u)) return;
+    L->lastMoment = kind; lastAt = now;
     practice(SK_OMENS, 6.f);
     questEvent(O_WITNESS, 1, L->s.px, L->s.py, kind);
     storyOnWitness(kind);

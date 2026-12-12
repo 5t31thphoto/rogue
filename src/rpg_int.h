@@ -79,6 +79,7 @@ struct Person {                       // generated from (world seed, home place,
     int16_t homeX, homeY;
     uint32_t homeSeed;
     uint8_t homeKind, slot;
+    uint8_t away;                         // on the road: met at a fire, a shrine, a stone, passing through a settlement (home: a place far off)
     char name[18];
     // who they are, all of it from the seed and all of it agreeing (rpg_lore.cpp)
     uint8_t sex, age, culture, marks;     // 0 man / 1 woman; 0 young, 1 grown, 2 old; CU_*; kit KF_* marks their life left
@@ -91,6 +92,7 @@ enum : uint8_t { PM_MET = 1, PM_HELPED = 2, PM_WRONGED = 4, PM_OWES = 8, PM_DEAD
 constexpr int MAX_PEOPLE = 48;
 
 Person personAt(uint32_t placeSeed, uint8_t placeKind, float px, float py, int slot);
+bool personIsAway(uint8_t placeKind, int slot);                        // a traveller (slots 6-7 of a settlement; anyone at a fire, shrine, stone)
 PersonMem* personMem(const Person& p, bool create);
 PersonMem* personMemById(uint32_t id);
 const char* traitWord(uint8_t traits);
@@ -99,6 +101,8 @@ int  rep(uint8_t faction);
 const char* rankOf(uint8_t faction);
 
 // story hooks seeded into places
+enum : uint8_t { OR_BORN, OR_CAME, OR_DREAM, OR_WAYFOLK, OR_N };                                    // where a person came from
+enum : uint8_t { BO_ALONE, BO_WED, BO_WIDOWED, BO_COURTING, BO_CHILDREN, BO_LOSTSIB, BO_PARENT, BO_N };   // who they're bound to
 struct Hooks { char keeper[18]; char lost[24]; char kinName[18]; char rival[18]; uint8_t keeperKind; uint8_t trouble;  uint32_t kinSeed, rivalSeed; };
 Hooks hooksFor(uint32_t placeSeed, uint8_t kind);
 struct Actor;
@@ -201,13 +205,14 @@ enum : uint8_t {                      // objectives
     O_TALK, O_VISIT, O_CLEAR, O_KILL, O_SEARCH, O_DELIVER, O_FISH, O_BUG, O_NIGHTBUG, O_WITNESS, O_READ, O_SKETCH,
     O_PET, O_LEVEL, O_SLEEP_TOWER, O_END
 };
-enum : uint8_t { W_GIVER, W_TARGET, W_KIN, W_RIVAL, W_ORRIN, W_WREN, W_KNIGHT, W_ILSABET, W_ANY };   // who a TALK node is with
+enum : uint8_t { W_GIVER, W_TARGET, W_KIN, W_RIVAL, W_ORRIN, W_WREN, W_KNIGHT, W_ILSABET, W_ANY, W_FOLLOWER };   // who a TALK node is with
 enum : uint8_t {                      // conditions
     C_NONE, C_SKILL, C_ATTR, C_GLIMMER, C_REP, C_FLAG, C_NOFLAG, C_TRAIT, C_LEVEL, C_SPEECHCHECK, C_HAS, C_COMP
 };
 enum : uint8_t {                      // effects
     E_NONE, E_GLIMMER, E_PAYQ, E_ITEM, E_REP, E_FLAG, E_DISP, E_REVEAL, E_REVEALTARGET, E_SPELL, E_PRACTICE, E_HEAL,
-    E_TAKEGLIM, E_SPAWNKEEPER, E_SPARE, E_FIGHT, E_START, E_TOWERDREAM, E_HELPED, E_WRONGED, E_TAKEITEM, E_LORE
+    E_TAKEGLIM, E_SPAWNKEEPER, E_SPARE, E_FIGHT, E_START, E_TOWERDREAM, E_HELPED, E_WRONGED, E_TAKEITEM, E_LORE,
+    E_FGROW                           // a companion's story: what it makes of them (arg: G_*)
 };
 struct QCond { uint8_t type, arg; int16_t value; };
 struct QEff { uint8_t type, arg; int16_t value; };
@@ -227,6 +232,8 @@ extern const int QUEST_N;
 enum : uint8_t {                      // quest defs (index into QUESTS)
     QD_ORRIN, QD_KNIGHT, QD_MOTH, QD_COURT,
     QD_R_CLEAR, QD_R_FETCH, QD_R_DELIVER, QD_R_KIN, QD_R_SUPPER, QD_R_GLOW, QD_R_BOUNTY, QD_R_FEUD, QD_R_SKY, QD_R_DEER, QD_R_FACE,
+    // a companion's own story, composed from who they are (rpg_companion.cpp picks which)
+    QD_F_WEST, QD_F_LETTERS, QD_F_STAG, QD_F_FEARPLACE, QD_F_FEARKILL, QD_F_KIN, QD_F_WIDOW, QD_F_TOOL, QD_F_HIDES, QD_F_FIELD, QD_F_DREAM,
     QD_N
 };
 enum : uint8_t { CP_NONE, CP_PLEAD, CP_RIVAL, CP_CLAIMANT, CP_CURSED, CP_OPEN, CP_AMBUSH, CP_HAGGLE, CP_N };
@@ -252,7 +259,7 @@ enum : uint8_t {
 
 // ================================================================== the save (/rogue/save.bin)
 constexpr uint32_t SAVE_MAGIC = 0x524D3033u;   // "RM03"
-constexpr uint16_t SAVE_VERSION = 9;                  // 8: a follower; 9: the quest the compass follows (7 and 8 saves load as they were)
+constexpr uint16_t SAVE_VERSION = 10;                 // 8: a follower; 9: the quest the compass follows; 10: companions (7-9 saves load as they were)
 struct Save {
     uint32_t magic;
     uint16_t version, size;
@@ -289,7 +296,12 @@ struct Save {
     struct Follow { uint8_t on, kind, folkVar, role; int8_t species; uint8_t pad[3]; uint32_t seed, person; char name[18]; uint8_t hasLook; kit::Recipe look; } fol;
     // ---- 9: which quest the compass follows (its slot + 1; 0: none chosen, the first in hand)
     uint8_t track; uint8_t pad9[3];
+    // ---- 10: who your companion is at home (so the whole person can be rebuilt on the road), and what your companions
+    // became: the one with you and up to five you've walked with, so they keep it when you meet them again
+    struct FolHome { uint32_t homeSeed; int16_t hx, hy; uint8_t homeKind, slot, valid, pad; } folHome;
+    struct Growth { uint32_t id; uint16_t walked; uint8_t beat, knocks, flags, night; int8_t q[9]; uint8_t pad; uint8_t over[4][2]; } grow[6];
 };
+enum : uint8_t { GF_FEARLESS = 1, GF_OMEN = 2, GF_UNWEARY = 4, GF_SETTLED = 8 };
 inline bool sflag(const Save& s, uint8_t f) { return (s.sflags >> f) & 1u; }
 
 // ================================================================== the live state
@@ -349,6 +361,13 @@ struct Live {
     float compassA;
     bool compassOut;                  // you've taken the compass out (it goes back when you walk on)
     float pSwing, pAct, wanderM, ferryM;
+    bool  dockOn; float dockNx, dockNy, dockFx, dockFy, dockYaw, dockLen;   // water too wide to bridge, near you: Maudlin's dock, the far one
+    float tpWalk;                     // a crossing carried you this far: the journey counts it as walked (the dream moves on with you)
+    float compKnock;                  // your companion is down (seconds since, while the fight's over; 0: up)
+    float compT[8];                   // companions' timers: services, voice
+    float compWalk;                   // metres walked with them (for the road's finds)
+    uint8_t sharpN;                   // fights left on an edge your companion put on your blade
+    uint32_t compNamed;               // kinds of foe your companion has named the weakness of (this session)
     uint8_t spellSel;
     // a delve
     uint8_t under, underKind;
@@ -369,6 +388,7 @@ float    frand01(uint32_t h);
 const char* bearingWord(float dx, float dy);
 void     pacesText(char* out, int n, float metres);
 void     note(const char* fmt, ...);
+void     noteLong(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   // a line too long for one slip: two, broken at a word
 void     dirty();
 float    distTo(float x, float y);
 bool     isNight();
@@ -434,6 +454,12 @@ void     rumourCentre(const Known& k, float& x, float& y);   // where a rumour's
 void     setSiteFlags(int nearIdx, uint8_t f);
 void     siteVisit(int nearIdx);
 void     worldTick(float dt);
+struct Building { float x, y, halfW, height; uint32_t siteSeed; int8_t site; uint8_t type, var, nth; };   // a house, the inn, a barn, a well, a field
+int      buildingCount();
+const Building& buildingAt(int i);
+void     buildingPick(int i);                                    // tapped: remembered by its place and which one it is
+bool     buildingPicked(Building& out);                          // the tapped one, if it's still standing near you
+void     buildingName(const Building& b, char* name, int nn, char* info, int ni);
 void     worldPins();
 int      nearestSiteOfKind(uint8_t kind, float maxD, bool undone);
 bool     findSite(uint8_t kind, float minD, float maxD, uint32_t salt, Site& out);
@@ -477,6 +503,46 @@ void     followUpdate(float dt);                      // keep them with you (eac
 const char* compassPrimary(float& x, float& y);       // what the compass's big pin points at (its name), or null
 int      actorUnder(int x, int y);                    // the person or creature under a finger (panel px), or -1
 void     followStep(Actor& a, float dt, float& vx, float& vy);   // the follower's move this tick (from the actors' tick)
+// ---- companions: what a follower can do, all of it read off who they are (rpg_companion.cpp)
+enum : uint8_t { CQ_GRIT, CQ_AIM, CQ_NERVE, CQ_MEND, CQ_LORE, CQ_WOOD, CQ_HANDS, CQ_TONGUE, CQ_SHADOW, CQ_N };
+enum : uint8_t { CS_FIGHT, CS_SHOOT, CS_COVER, CS_CLEAR };                           // how they meet a fight
+enum : uint8_t { CA_NONE, CA_HOLD, CA_SHOVE, CA_SWEEP, CA_STAGGER, CA_BACKSTAB, CA_TRIP, CA_CHARGE, CA_GORE, CA_AMBUSH };   // what their blow does
+enum : uint16_t { SV_MEND = 1, SV_DRAUGHT = 2, SV_SHARPEN = 4, SV_TRACK = 8, SV_FORAGE = 16, SV_CARRY = 32, SV_LIGHT = 64, SV_LORE = 128,
+                  SV_TRADE = 256, SV_STITCH = 512, SV_ROADS = 1024, SV_WATCH = 2048, SV_LOCKS = 4096, SV_COOK = 8192, SV_SCOUT = 16384, SV_WARN = 32768 };
+enum : uint8_t { G_WEST, G_LETTERS, G_OMEN, G_FEARLESS, G_KIN, G_FLOWER, G_MASTER, G_SETTLE, G_DREAM };   // what a story makes of them
+enum : uint8_t { FC_NONE, FC_KEEPER, FC_DARK, FC_HOLLOW, FC_WOLF, FC_MIRE, FC_CROW };                    // what they fear, as a foe
+struct Profile {
+    uint8_t q[CQ_N];                  // grit, aim, nerve, mending, lore, woodcraft, hands, tongue, shadow (0-100)
+    uint8_t stance, act, fear;        // CS_*, CA_*, FC_*
+    uint16_t svc;                     // SV_*
+    float hp, reach, interval, dmin, dmax, speed, armor, evade, range;   // range > 0: they shoot from up to this far
+    float vsHollow;                   // what their blows do to the hollow things (silver, piety)
+    bool creature, warns, on;
+};
+const Profile& companion();                                   // the one with you (on: false when nobody is)
+bool     companionHas(uint16_t svc);
+void     companionRefresh();                                  // they joined, came back, or grew: work them out again
+bool     companionStep(Actor& a, int i, float dt, float& vx, float& vy);   // in a fight: their move (false: no fight, just walk)
+bool     companionEngaged(int foe);                           // is your companion fighting this one, close enough to be hit back?
+void     companionHurt(float dmg);                            // a blow meant for them
+bool     companionCovers(float dmg);                          // they step into a blow meant for you
+void     companionTick(float dt);                             // services, voice, getting up after a knock
+void     companionRest();                                     // a night's sleep: what they do at the fire
+void     companionEvent(uint8_t obj, uint32_t tag);           // something you did that their want, or their heart, notices
+enum : uint8_t { OP_WRONGED, OP_HELPED, OP_KILLFOLK, OP_PRAY, OP_SPARE };
+void     companionOpinion(uint8_t ev);
+void     companionGrow(uint8_t g);                            // a story's end changes them (their recipe, their nerve, their hands)
+void     companionApplyLook(Actor& a, uint32_t id);           // what they became, on them (anywhere you meet them)
+Save::Growth* growthOf(uint32_t id, bool create);
+int      companionTongue();                                   // their help in a hard conversation (speech checks)
+float    companionSellBonus();
+bool     companionThreadKind(uint8_t& def);                   // the story they'd tell next, if it's time (def: QD_F_*)
+bool     followerPerson(Person& p);                           // your companion, as a person, rebuilt whole
+bool     companionSettledMeal(uint32_t id);                   // one who stayed home: supper, once a night
+void     actorShoot(float x0, float y0, float x1, float y1, uint8_t kind);
+uint8_t  speciesForm(int i);
+uint8_t  speciesParts(int i);
+uint8_t  speciesSize(int i);
 void     folkName(uint32_t seed, char* out, int n);       // a name in the land where you stand (sex from the seed)
 // ---- lore (rpg_lore.cpp): who people are
 uint8_t  cultureAt(float x, float y);
@@ -487,8 +553,13 @@ void     lifeOf(const Person& p, char* out, int n);        // "ABOUT YOU": their
 void     smallTalk(const Person& p, char* out, int n);     // what's on their mind: the weather, the hour, the land, you
 void     gossip(const Person& p, char* out, int n);        // a neighbour, and what they think of them
 void     introduce(const Person& p, char* out, int n);     // the first time: who they are, in a line
+void     loreExpand(const char* t, const Person& p, char* out, int n);   // [S] [KIN] [SIB] [SPOUSE] [FEAR] [HOPE] [HOME]... in their terms
+void     kinFullName(const Person& p, char* out, int n);   // the one their bond is with, whole name
+uint8_t  kinSex(const Person& p);
+bool     findSiteToward(float dx, float dy, float minD, float maxD, uint32_t salt, Site& out);   // somewhere to go, that way (a settlement, fire, shrine or stone)
 const char* shePron(const Person& p, int form);            // 0 SHE/HE, 1 HER/HIM, 2 HER/HIS
 void     actorFell(int i);
+void     actorAfterHit(int i);           // after any blow, bolt or burn: yields, flees, or falls (and its place is checked for quiet)
 
 // quests and talk (rpg_quest.cpp)
 void     talkOpen(int actor);
@@ -500,6 +571,7 @@ void     questEvent(uint8_t obj, int amount, float x, float y, uint32_t tag);
 void     questLine(const QuestRun& q, char* out, int n);
 const char* questTitle(const QuestRun& q);
 void     questsOnFall();
+void     questsDropGiver(uint32_t person);                 // a companion's own story ends when they go
 void     storyOnRead(const Site& s);
 void     storyOnSleep(const Site* hearth);
 void     storyOnWitness(uint8_t moment);

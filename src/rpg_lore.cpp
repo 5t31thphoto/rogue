@@ -70,8 +70,6 @@ const char* shePron(const Person& p, int form) {
 }
 
 // ================================================================================================ a life
-enum : uint8_t { OR_BORN, OR_CAME, OR_DREAM, OR_WAYFOLK, OR_N };
-enum : uint8_t { BO_ALONE, BO_WED, BO_WIDOWED, BO_COURTING, BO_CHILDREN, BO_LOSTSIB, BO_PARENT, BO_N };
 static const char LOVES[16][34] = {"HONEY CAKES", "RAIN ON A THATCHED ROOF", "THE OLD SONGS", "BIRDS' EGGS IN SPRING", "A GOOD KNIFE",
     "THE SMELL BEFORE SNOW", "THE LAMP-FEAST DANCING", "MAPS OF PLACES THAT AREN'T THERE", "CATS, ANY CATS", "BLACK CHERRIES", "A PROPER STORM",
     "QUIET", "MOTHS AT THE WINDOW", "DICE, WHEN NOBODY'S LOOKING", "PLUM BRANDY", "COUNTING STARS"};
@@ -150,6 +148,10 @@ static void expandLore(const char* t, const Person& p, char* out, int n) {
     out[o] = 0;
 }
 
+void loreExpand(const char* t, const Person& p, char* out, int n) { expandLore(t, p, out, n); }
+uint8_t kinSex(const Person& p) { return p.bond == BO_WED || p.bond == BO_WIDOWED || p.bond == BO_COURTING ? (uint8_t)(1 - p.sex) : sexOf(p.kin); }
+void kinFullName(const Person& p, char* out, int n) { personName(p.kin, kinSex(p), p.culture, out, n); }
+
 // how they came to their work: [role][young / grown / old]
 static const char* const TRADE[RO_N][3] = {
     {"I'M STILL LEARNING THE LAND. IT TELLS YOU THINGS IF YOU'RE DOWN IN IT EARLY ENOUGH.", "I'VE WORKED THESE FIELDS SINCE I COULD WALK BEHIND A PLOUGH.", "[YEARS] HARVESTS. I KNOW EVERY STONE IN EVERY FURROW BY ITS FIRST NAME."},
@@ -179,9 +181,15 @@ static const char* const BOND[BO_N] = {
     "MY [SIB] [KIN] WALKED INTO THE DREAM AND NEVER WROTE. I STILL WATCH THE ROAD.",
     "MY OLD [PARENT] LIVES WITH ME. SHARPER THAN ME, STILL."};
 
+static const char* const ORIGIN_AWAY[OR_N] = {
+    "I'M FROM [HOME]. IT'S A LONG WAY BACK, AND FURTHER EVERY YEAR.",
+    "I CAME FROM [LAND] AS A [CHILD]. I NEVER QUITE STOPPED TRAVELLING.",
+    "THE DREAM WASHED ME UP, LIKE IT DID YOU. I'VE BEEN WALKING EVER SINCE.",
+    "MY PEOPLE WERE WAYFOLK. THE ROAD'S THE ONLY HOUSE I'VE EVER KEPT."};
+
 void lifeOf(const Person& p, char* out, int n) {
     char a[160], b[160], c[200];
-    expandLore(ORIGIN[p.origin % OR_N], p, a, sizeof a);
+    expandLore((p.away ? ORIGIN_AWAY : ORIGIN)[p.origin % OR_N], p, a, sizeof a);
     const char* tr = TRADE[p.role % RO_N][p.age % 3];
     if (!tr[0]) tr = TRADE[p.role % RO_N][1];
     expandLore(tr, p, b, sizeof b);
@@ -203,7 +211,12 @@ void introduce(const Person& p, char* out, int n) {
         "THE INN'S MINE. SO ARE THE RULES.", "I KEEP THE WATCH HERE.", "I KEEP THE LAMPS AT THE SHRINE.", "I HUNT FOR [HOME].",
         "I DIG FOR WHOEVER PAYS.", "I KEEP THE RECORDS. SUCH AS THEY ARE.", "I BUY, I SELL, I SMILE.", "I WEAVE.", "I'M OLDER THAN MOST OF [HOME].",
         "I'M NOBODY. REMEMBER THAT."};
-    char r[80]; expandLore(ROLE_IS[p.role % RO_N], p, r, sizeof r);
+    static const char* const ROAD_IS[RO_N] = {"I'M WALKING HOME FROM MARKET. THE LONG WAY, AS IT TURNS OUT.", "I'M CARRYING SEED-CORN TO MY [SIB]. IT'S HEAVIER THAN IT LOOKS.",
+        "I MEND POTS AND BLADES WHEREVER THE ROAD TAKES ME.", "I'M LOOKING FOR AN INN TO BUY. OR ONE TO DRINK IN.", "I SELL MY SPEAR TO WHOEVER'S FRIGHTENED. EVERYONE, LATELY.",
+        "I'M WALKING TO EVERY SHRINE IN THE DREAM. I'VE LOST COUNT TWICE.", "I FOLLOW THE DEER. THEY DON'T KEEP TO ROADS.", "I'M LOOKING FOR A SEAM NOBODY'S CLAIMED.",
+        "I COPY WHAT THE STONES SAY BEFORE THEY FORGET IT.", "I CARRY WHAT ONE TOWN HAS TO THE NEXT TOWN THAT WANTS IT.", "I TRADE CLOTH FOR STORIES. THE CLOTH'S BETTER.",
+        "I'M GOING BACK TO [HOME], TO SEE IF IT'S STILL THERE.", "I'M JUST PASSING THROUGH. YOU'D BE SURPRISED HOW OFTEN THAT'S TRUE."};
+    char r[80]; expandLore((p.away ? ROAD_IS : ROLE_IS)[p.role % RO_N], p, r, sizeof r);
     snprintf(out, n, "I'M %s. %s", first, r);
 }
 
@@ -213,7 +226,7 @@ static int dayOf() { return (int)(L->s.nights); }
 void smallTalk(const Person& p, char* out, int n) {
     const Scene& sc = g_scene;
     const float tod = todNow();
-    const char* c[16]; int k = 0;
+    const char* c[20]; int k = 0;
     char deed[140]; deed[0] = 0;
     char hook[140]; hook[0] = 0;
     // the weather and the hour
@@ -238,12 +251,15 @@ void smallTalk(const Person& p, char* out, int n) {
         float dx = kn.x - p.homeX, dy = kn.y - p.homeY;
         if (dx * dx + dy * dy > 260.f * 260.f) continue;
         Site st = siteFromKnown(i);
-        snprintf(deed, sizeof deed, "THEY SAY YOU QUIETED %s. %s", st.name, p.traits & TR_GRUFF ? "TOOK YOUR TIME ABOUT IT." : p.traits & TR_MERRY ? "SOMEONE OWES YOU A DRINK. NOT ME." : "THANK YOU. TRULY.");
+        snprintf(deed, sizeof deed, "THEY SAY YOU QUIETED %s. %s", st.name, p.traits & TR_GRUFF ? "TOOK YOUR TIME ABOUT IT." : p.traits & TR_MERRY ? "SOMEONE OWES YOU A DRINK. NOT ME." : "I SLEPT THROUGH LAST NIGHT. FIRST TIME IN A MONTH.");
         c[k++] = deed;
         break;
     }
     if (L->s.level >= 8) c[k++] = "YOU'VE THE LOOK OF SOMEONE WHO'S WALKED THROUGH A HUNDRED WORLDS AND KEPT THEIR BOOTS.";
-    if (L->s.worlds >= 3) c[k++] = "YOU KNOW, I'D SWEAR I'VE MET YOU BEFORE. IN ANOTHER LIFE, MAYBE. IN ANOTHER [HOME].";
+    if (L->s.worlds >= 3) c[k++] = "I'D SWEAR I'VE MET YOU BEFORE. SAME FACE, DIFFERENT [HOME]. THE DREAM DOES THAT.";
+    // the ones the roads talk about, until you've met them: where and when to look
+    if (L->s.thread[2] == 0 && !isNight()) c[k++] = "A WOMAN COMES THROUGH THE VILLAGES AFTER DARK WITH A JAR OF MOTHS, SINGING TO THEM. ILSABET. HARMLESS, I THINK.";
+    if (L->s.thread[1] == 0 && L->s.level >= 2) c[k++] = "THERE'S A KNIGHT ON THE ROADS AT DUSK, ASKING STRANGERS HIS OWN NAME. NOBODY'S BEEN ABLE TO TELL HIM.";
     // something near their home
     if (!(hash32(p.homeSeed) & 3u)) {
         Hooks hk = hooksFor(p.homeSeed ^ 0x1u, ST_LAIR);
@@ -292,7 +308,11 @@ void gossip(const Person& p, char* out, int n) {
         case 3: snprintf(line, sizeof line, "%s AND I HAVE KNOWN EACH OTHER SINCE BEFORE THE ROAD WAS A ROAD. I'D WALK INTO THE DREAM FOR %s.", first, qo); break;
         case 4: snprintf(line, sizeof line, "%s OWES ME %d GLIMMER AND A GOOSE. TELL %s I SAID SO.", first, 3 + (int)(p.id % 9u), qo); break;
         case 5: snprintf(line, sizeof line, "%s TAUGHT ME EVERYTHING I KNOW ABOUT %s. AND A FEW THINGS I'D RATHER NOT.", first, q.role == p.role ? "THE TRADE" : "PEOPLE"); break;
-        default: snprintf(line, sizeof line, "HAVE YOU MET %s, THE %s? %s %s.", first, ROLES[q.role].name, qp, q.traits & TR_GRUFF ? "BITES, BUT ONLY IN WINTER" : q.traits & TR_MERRY ? "COULD MAKE A FUNERAL LAUGH" : q.traits & TR_PIOUS ? "PRAYS FOR ALL OF US. SOMEONE HAS TO" : "IS GOOD PEOPLE. THE BEST"); break;
+        default: snprintf(line, sizeof line, "HAVE YOU MET %s, THE %s? %s %s.", first, ROLES[q.role].name, qp, q.traits & TR_GRUFF ? "BITES, BUT ONLY IN WINTER" : q.traits & TR_MERRY ? "COULD MAKE A FUNERAL LAUGH" : q.traits & TR_PIOUS ? "PRAYS FOR ALL OF US. SOMEONE HAS TO" : "WOULD GIVE YOU THE COAT OFF ANYONE'S BACK"); break;
+    }
+    if (p.away) {                                                    // a traveller's neighbours are a long way back
+        char home[22]; siteName(p.homeKind, p.homeSeed, home, sizeof home);
+        char t[240]; snprintf(t, sizeof t, "BACK IN %s... %s", home, line); snprintf(line, sizeof line, "%s", t);
     }
     if (p.traits & TR_GRUFF && rel != 2) { char t[240]; snprintf(t, sizeof t, "%s NOT THAT IT'S YOUR BUSINESS.", line); snprintf(line, sizeof line, "%s", t); }
     snprintf(out, n, "%s", line);

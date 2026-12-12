@@ -11,6 +11,7 @@
 #include "../../src/bugs.h"
 #include "../../src/rpg_int.h"
 #include "../../src/render.h"
+#include "../../src/universe.h"
 using namespace mantis;
 using namespace mantis::rpg;
 
@@ -68,6 +69,7 @@ static bool useAt(uint8_t kind, uint8_t verb) {             // walk up to a thin
 static int countKnown(uint8_t flag) { int n = 0; for (int i = 0; i < L->s.nKnown; i++) if (L->s.known[i].flags & flag) n++; return n; }
 
 // play one radiant quest's current step the way a player would, at the place it names
+static int g_pick = 0;                               // which choice to take in talk (falls back to the first)
 static bool playStep(int qi) {
   QuestRun& q = L->s.quests[qi];
   const QNode& n = nodeNow(qi);
@@ -77,7 +79,7 @@ static bool playStep(int qi) {
     case O_FISH: for (int k = 0; k < need; k++) rpgNoteFish(0, 30.f); break;
     case O_BUG: for (int k = 0; k < need; k++) rpgNoteBug(); break;
     case O_PET: rpgNotePet(); break;
-    case O_WITNESS: rpgNoteMoment(MOMENT_AURORA); break;
+    case O_WITNESS: { static int mk = 0; static const uint8_t MK[3] = {MOMENT_AURORA, MOMENT_RAINBOW, MOMENT_MURMUR}; rpgNoteMoment(MK[mk++ % 3]); } break;
     case O_KILL: for (int k = 0; k < need; k++) questEvent(O_KILL, 1, L->s.px, L->s.py, AK_THORNWOLF); break;
     case O_CLEAR: case O_SEARCH: case O_SKETCH: case O_VISIT:
       standAt(q.tx - 6.f, q.ty + 3.f, 0.f); face(q.tx, q.ty); settle(10);
@@ -93,7 +95,8 @@ static bool playStep(int qi) {
       printf("    %s: %.70s\n", L->talk.speaker, L->talk.text);
       if (L->ui != UI_TALK || !L->talk.nOpt) return false;
       for (int i = 0; i < L->talk.nOpt; i++) printf("      [%s]\n", L->talk.opt[i]);
-      talkChoose(0); settle(2);
+      talkChoose(g_pick < L->talk.nOpt ? g_pick : 0); settle(2);
+      if (L->ui == UI_TALK && L->talk.nOpt == 1 && !strcmp(L->talk.opt[0], "...")) { printf("    -> %.70s\n", L->talk.text); talkChoose(0); settle(1); }
       if (L->ui == UI_TALK) talkClose();
       break;
     }
@@ -103,6 +106,12 @@ static bool playStep(int qi) {
   return !(q.flags & QF_ACTIVE) || q.node != node0;
 }
 
+namespace mantis { namespace rpg { extern int g_forceWant, g_forceComp; } }
+static void questAudit();
+static void mapShots();
+static int bridgeCheck();
+static void bldShot();
+static void authoredAudit();
 int main(int argc, char** argv) {
   g_shots = argc > 1 && !strcmp(argv[1], "shots");
   setenv("MANTIS_FIXED_DATE", "2026-12-07 10:00", 1);
@@ -110,6 +119,10 @@ int main(int argc, char** argv) {
   if (g_shots) system("mkdir -p snaps");
   setup();
   setTimeOfDay(0.42f, millis() / 1000.f, totalDistance);
+  if (getenv("QAUDIT")) { questAudit(); return 0; }
+  if (getenv("MAPSHOTS")) { mapShots(); return 0; }
+  if (getenv("BRIDGE")) { return bridgeCheck(); }
+  if (getenv("BLDSHOT")) { bldShot(); return 0; }
   settle(60);
   printf("rogue mantis\n");
 
@@ -656,6 +669,8 @@ int main(int argc, char** argv) {
             const float along = fo[q].x * hx2 + fo[q].y * hy2, lat = fabsf(-fo[q].x * hy2 + fo[q].y * hx2);
             if (along > 0.f && lat < fo[q].radius + 1.2f && along < clear) clear = along;
           }
+          for (float dd = 0.f; dd < 90.f && dd < clear + 60.f; dd += 0.5f)       // and the shore: a lake stops you as surely as a tree
+            if (lakeField(ang, L->distance + dd) > LAKE_T) { clear = fminf(clear, dd - 60.f); break; }
           if (clear > bestClear) { bestClear = clear; bestA = ang; }
         }
         face(L->s.px + cosf(bestA) * 50.f, L->s.py + sinf(bestA) * 50.f);
@@ -740,4 +755,342 @@ int main(int argc, char** argv) {
 
   printf("%s\n", fails ? "FAIL" : "PASS");
   return fails ? 1 : 0;
+}
+
+// ---------------------------------------------------------------- the quest audit: every radiant want, every complication,
+// each first choice, played the way a player would; where one sticks, it says where
+static void questAudit() {
+  for (int i = 0; i < 120; i++) frame(0, 0);
+  static const char* WN[WT_N] = {"SUPPER", "GLOW", "KIN", "LOST", "THREAT", "PARCEL", "SKY", "DEER", "FACE", "FEUD", "BOUNTY"};
+  static const char* CN[CP_N] = {"none", "plead", "rival", "claimant", "cursed", "open", "ambush", "haggle"};
+  int runs = 0, done = 0;
+  for (int w = 0; w < WT_N; w++) {
+    const uint8_t def = (uint8_t)(w == WT_SUPPER ? QD_R_SUPPER : w == WT_GLOW ? QD_R_GLOW : w == WT_KIN ? QD_R_KIN : w == WT_LOST ? QD_R_FETCH : w == WT_THREAT ? QD_R_CLEAR : w == WT_PARCEL ? QD_R_DELIVER : w == WT_SKY ? QD_R_SKY : w == WT_DEER ? QD_R_DEER : w == WT_FACE ? QD_R_FACE : w == WT_FEUD ? QD_R_FEUD : QD_R_BOUNTY);
+    int comps[4] = {CP_NONE, -1, -1, -1};
+    if (def == QD_R_CLEAR) { comps[1] = CP_PLEAD; comps[2] = CP_AMBUSH; }
+    else if (def == QD_R_FETCH) { comps[1] = CP_CLAIMANT; comps[2] = CP_CURSED; }
+    else if (def == QD_R_DELIVER) comps[1] = CP_AMBUSH;
+    else if (def == QD_R_KIN) comps[1] = CP_PLEAD;
+    else comps[1] = CP_HAGGLE;
+    for (int ci = 0; ci < 4; ci++) for (int pick = 0; pick < 3; pick++) {
+      if (comps[ci] < 0) continue;
+      if (pick == 2 && def != QD_R_FETCH && def != QD_R_FEUD && !(def == QD_R_CLEAR && comps[ci] == CP_PLEAD) && comps[ci] != CP_HAGGLE) continue;
+      for (int i = 0; i < MAX_QUESTS; i++) if ((L->s.quests[i].flags & QF_ACTIVE) && L->s.quests[i].def >= QD_R_CLEAR) memset(&L->s.quests[i], 0, sizeof L->s.quests[i]);
+      Site vil; if (!findSite(ST_VILLAGE, L->s.px, 800.f, 100u + w * 7u + ci, vil)) { printf("  no village\n"); continue; }
+      standAt(vil.x - 6.f, vil.y + 2.f, 0.f); settle(30);
+      g_forceWant = w; g_forceComp = comps[ci];
+      int rq = -1;
+      for (int i = 0; i < MAX_ACTORS && rq < 0; i++) {
+        if (!L->actors[i].on || !L->actors[i].person || L->actors[i].follows) continue;
+        talkOpen(i); settle(1);
+        if (!chooseOpt("ANY WORK")) { talkClose(); continue; }
+        if (L->ui == UI_TALK && chooseOpt("I'LL DO IT")) for (int k = 0; k < MAX_QUESTS; k++) if ((L->s.quests[k].flags & QF_ACTIVE) && L->s.quests[k].def == def) rq = k;
+        talkClose();
+      }
+      g_forceWant = g_forceComp = -1;
+      runs++;
+      if (rq < 0) { printf("== %-6s %-8s pick %d: NO OFFER (nobody could compose it here)\n", WN[w], CN[comps[ci]], pick); continue; }
+      QuestRun& q = L->s.quests[rq];
+      char ln[96]; questLine(q, ln, sizeof ln);
+      printf("== %-6s %-8s pick %d: \"%s\" from %s: %s\n", WN[w], CN[comps[ci]], pick, questTitle(q), q.giverName, ln);
+      g_pick = pick;
+      int steps = 0;
+      for (; steps < 10 && (q.flags & QF_ACTIVE); steps++) {
+        const QNode& n = nodeNow(rq);
+        if (!playStep(rq)) {
+          if (g_pick != 0) { printf("   (that didn't work: another answer)\n"); g_pick = 0; continue; }   // what a player does after a failed check
+          printf("   STUCK at node %d (objective %d, who %d): \"%s\"\n", q.node, n.obj, n.who, n.journal); break;
+        }
+      }
+      g_pick = 0;
+      if (!(q.flags & QF_ACTIVE)) { done++; printf("   finished in %d steps\n", steps); }
+    }
+  }
+  printf("QUEST AUDIT: %d of %d runs finished\n", done, runs);
+  authoredAudit();
+}
+
+// ---------------------------------------------------------------- the four threads, end to end, through the real spawns
+static int findKindNear(uint8_t kind) { for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].kind == kind && L->actors[i].deathT <= 0.f) return i; return -1; }
+static bool talkAndPick(int k, const char* prefer) {        // talk to someone; take the preferred choice if it's there, else the first that moves on
+  if (k < 0) return false;
+  L->s.px = L->actors[k].x - 2.5f; L->s.py = L->actors[k].y + 1.f;   // (walk up to them: nobody is despawned)
+  settle(2);
+  face(L->actors[k].x, L->actors[k].y);
+  talkOpen(k); settle(1);
+  if (L->ui != UI_TALK) return false;
+  printf("    %s: %.90s\n", L->talk.speaker, L->talk.text);
+  bool took = prefer && chooseOpt(prefer);
+  if (!took) talkChoose(0);
+  settle(2);
+  if (L->ui == UI_TALK && L->talk.nOpt == 1 && L->talk.opt[0][0] == '.') { printf("    -> %.90s\n", L->talk.text); talkChoose(0); settle(1); }
+  if (L->ui == UI_TALK) talkClose();
+  return true;
+}
+static void stage(const char* thread, int qi, const char* what, bool ok) {
+  printf("  %-24s %-44s %s\n", thread, what, ok ? "ok" : "STUCK");
+  (void)qi;
+}
+static void authoredAudit() {
+  printf("THE FOUR THREADS\n");
+  for (int i = 0; i < MAX_QUESTS; i++) if ((L->s.quests[i].flags & QF_ACTIVE) && L->s.quests[i].def >= QD_R_CLEAR) memset(&L->s.quests[i], 0, sizeof L->s.quests[i]);
+  // ---- Orrin
+  setTimeOfDay(0.42f, millis() / 1000.f, totalDistance);
+  standAt(113.f - 14.f, -113.f + 9.f, 0.f); settle(30);
+  int oq = runOf(QD_ORRIN);
+  if (oq < 0) { talkAndPick(findKindNear(AK_WIZARD), "I WILL"); oq = runOf(QD_ORRIN); }
+  stage("CARTOGRAPHER'S SLEEP", oq, "Orrin starts it", oq >= 0);
+  if (oq >= 0) {
+    if (L->s.quests[oq].node == 1) rpgNoteFish(0, 30.f);
+    if (L->s.quests[oq].node == 2) rpgNoteBug();
+    if (L->s.quests[oq].node == 3) talkAndPick(findKindNear(AK_WIZARD), "THANK");
+    if (L->s.quests[oq].node == 4) { questEvent(O_READ, 1, 0, 0, 1); questEvent(O_READ, 1, 0, 0, 2); }
+    stage("CARTOGRAPHER'S SLEEP", oq, "the stones read; Wren's place resolved", L->s.quests[oq].node == 5 && L->s.quests[oq].tx != 0x7fff);
+    standAt(113.f - 14.f, -113.f + 9.f, 0.f); settle(20);
+    talkAndPick(findKindNear(AK_WIZARD), "I'LL FIND");
+    stage("CARTOGRAPHER'S SLEEP", oq, "sent to find Wren", L->s.quests[oq].node == 6);
+    const float wx = L->s.quests[oq].tx, wy = L->s.quests[oq].ty;
+    standAt(wx - 10.f, wy + 4.f, 0.f); settle(20);
+    for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].hostile) { L->actors[i].hp = 0; L->actors[i].deathT = 0.01f; }   // (the company, dealt with)
+    settle(60);
+    questEvent(O_CLEAR, 1, wx, wy, 0);
+    for (int t = 0; t < 8; t++) {                                  // fight on until the ruin is truly quiet (Wren won't come out before)
+      for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].hostile && L->actors[i].deathT <= 0.f && distTo(L->actors[i].x, L->actors[i].y) < 40.f) { L->actors[i].hp = 0; L->actors[i].deathT = 0.01f; }
+      settle(20);
+    }
+    int wren = findKindNear(AK_WREN);
+    stage("CARTOGRAPHER'S SLEEP", oq, "the ruin quiet: Wren comes out of hiding", L->s.quests[oq].node == 7 && wren >= 0);
+    talkAndPick(wren, "THEN DREAM ON");
+    stage("CARTOGRAPHER'S SLEEP", oq, "Wren's choice made", L->s.quests[oq].node == 8);
+    standAt(113.f - 14.f, -113.f + 9.f, 0.f); settle(30);
+    talkAndPick(findKindNear(AK_WIZARD), "SHE CHOSE");
+    stage("CARTOGRAPHER'S SLEEP", oq, "Orrin told", L->s.quests[oq].node == 9);
+    L->s.level = 5; settle(5);
+    stage("CARTOGRAPHER'S SLEEP", oq, "grown to the fifth waking", L->s.quests[oq].node == 10);
+    standAt(113.f - 5.5f, -113.f + 4.f, 0.f); face(113.f, -113.f); settle(10);
+    int ts = siteOf(ST_TOWER);
+    if (ts >= 0) { L->target = 100 + ts; settle(2); runVerb(V_ENTER); waitFade(); }
+    for (int r = 0; r < 3 && L->inside; r++) { useAt(FT_UP, V_UP); waitFade(); }     // up the stair to the top
+    const bool slept = L->inside && L->room == 3 && useAt(FT_BED, V_USE);
+    stage("CARTOGRAPHER'S SLEEP", oq, "at the top of the tower, Orrin's bed: SLEEP", slept);
+    for (int i = 0; i < 200; i++) frame(0, 0);
+    stage("CARTOGRAPHER'S SLEEP", oq, "slept in the tower: the underdream", !(L->s.quests[oq].flags & QF_ACTIVE) || L->ui == UI_DREAM);
+    if (L->ui == UI_DREAM) {                                       // the underdream: choose (steady the worlds); then grow (three gifts) and wake
+      for (int i = 0; i < 90; i++) frame(0, 0);
+      rpgTap(80, 150);
+      for (int round = 0; round < 6 && L->ui == UI_DREAM; round++) {
+        for (int i = 0; i < 40; i++) frame(0, 0);
+        if (L->dream.kind == 0 && L->s.rises >= 10) for (int k = 0; k < 3; k++) { rpgTap(160, 76 + k * 19 + 6); frame(0, 0); }
+        rpgTap(160, 220);
+      }
+    }
+    stage("CARTOGRAPHER'S SLEEP", oq, "the choice made, and you wake", L->ui != UI_DREAM && (sflag(L->s, SF_WAKE_DREAM) || sflag(L->s, SF_DEEP_DREAM)));
+    talkClose();
+    if (L->inside) { interiorLeave(); waitFade(); }
+    printf("    (after the tower: ui %d inside %d under %d fade %.2f dir %.2f worlds %u)\n", L->ui, L->inside, L->under, L->fade, L->fadeDir, (unsigned)L->s.worlds);
+  }
+  // ---- the knight
+  {
+    L->s.level = L->s.level < 2 ? 2 : L->s.level;
+    setTimeOfDay(0.79f, millis() / 1000.f, totalDistance);
+    standAt(40.f, -32.f, -0.7854f); settle(10);
+    int k = -1;
+    for (int i = 0; i < 900 && k < 0; i++) { frame(0.6f, (i / 120) % 2 ? 30.f : 0.f); k = findKindNear(AK_KNIGHT); }
+    printf("    (knight: level %d thread %d walked %u dusk tod %.2f ui %d)\n", L->s.level, L->s.thread[1], (unsigned)L->s.walkedM, todNow(), L->ui);
+    stage("KNIGHT WHO FORGOT", 0, "a knight walks out at dusk", k >= 0);
+    talkAndPick(k, "I'LL FIND");
+    int kq = runOf(QD_KNIGHT);
+    stage("KNIGHT WHO FORGOT", kq, "his thread begins", kq >= 0 && L->s.quests[kq].node == 1);
+    for (int r = 0; r < 3; r++) questEvent(O_READ, 1, 0, 0, 10 + r);
+    stage("KNIGHT WHO FORGOT", kq, "three stones read", kq >= 0 && L->s.quests[kq].node == 2);
+    for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].kind == AK_KNIGHT) despawnActor(i);
+    standAt(L->s.px + 300.f, L->s.py, 0.f); settle(10);
+    k = -1;
+    for (int i = 0; i < 900 && k < 0; i++) { frame(0.6f, (i / 120) % 2 ? 30.f : 0.f); k = findKindNear(AK_KNIGHT); }
+    stage("KNIGHT WHO FORGOT", kq, "he finds you again at dusk", k >= 0);
+    talkAndPick(k, "YOU ARE");
+    stage("KNIGHT WHO FORGOT", kq, "his name given back", runOf(QD_KNIGHT) < 0 && L->s.thread[1] == 255);
+  }
+  // ---- the moth choir
+  {
+    setTimeOfDay(0.95f, millis() / 1000.f, totalDistance);
+    int k = -1;
+    for (int tries = 0; tries < 6 && k < 0; tries++) {              // a village by night
+      Site v; if (!findSite(ST_VILLAGE, L->s.px, 900.f, 7u + tries, v)) continue;
+      standAt(v.x - 6.f, v.y + 2.f, 0.f); settle(40); k = findKindNear(AK_MOTHWIFE);
+    }
+    stage("MOTH CHOIR", 0, "Ilsabet in a village by night", k >= 0);
+    talkAndPick(k, "I'LL CATCH");
+    int mq = runOf(QD_MOTH);
+    stage("MOTH CHOIR", mq, "her thread begins", mq >= 0 && L->s.quests[mq].node == 1);
+    for (int b = 0; b < 3; b++) questEvent(O_NIGHTBUG, 1, 0, 0, 0);
+    settle(30); k = findKindNear(AK_MOTHWIFE);
+    stage("MOTH CHOIR", mq, "three moths: Ilsabet to take them", mq >= 0 && L->s.quests[mq].node == 2 && k >= 0);
+    talkAndPick(k, "I'LL WATCH");
+    rpgNoteMoment(MOMENT_GOLDEN);
+    stage("MOTH CHOIR", mq, "the sky burned", mq >= 0 && L->s.quests[mq].node == 4);
+    settle(30); k = findKindNear(AK_MOTHWIFE);
+    talkAndPick(k, "LET THEM GO");
+    stage("MOTH CHOIR", mq, "the choir's fate chosen", runOf(QD_MOTH) < 0 && L->s.thread[2] == 255);
+  }
+  // ---- the hollow court
+  {
+    setTimeOfDay(0.42f, millis() / 1000.f, totalDistance);
+    L->s.felled = 3; settle(5);
+    int cq = runOf(QD_COURT);
+    stage("HOLLOW COURT", cq, "three foes felled: the mark noticed", cq >= 0);
+    for (int i = 0; i < 4; i++) questEvent(O_KILL, 1, L->s.px, L->s.py, AK_HOLLOW);
+    stage("HOLLOW COURT", cq, "four hollows felled", cq >= 0 && L->s.quests[cq].node == 1);
+    // a priest: the nearest village or town with one
+    int k = -1;
+    for (int tries = 0; tries < 12 && k < 0; tries++) {
+      Site v; if (!findSite(tries % 2 ? ST_TOWN : ST_VILLAGE, L->s.px, 1200.f, 300u + tries, v)) continue;
+      standAt(v.x - 6.f, v.y + 2.f, 0.f); settle(40);
+      for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && ((L->actors[i].person && L->actors[i].role == RO_PRIEST) || L->actors[i].kind == AK_HERMIT)) k = i;
+    }
+    stage("HOLLOW COURT", cq, "a priest to ask", k >= 0);
+    talkAndPick(k, "WHERE");
+    if (cq >= 0) printf("    (court: node %d, place %s at %d,%d)\n", L->s.quests[cq].node, L->s.quests[cq].place, L->s.quests[cq].tx, L->s.quests[cq].ty);
+    stage("HOLLOW COURT", cq, "their door found", cq >= 0 && L->s.quests[cq].node == 2 && L->s.quests[cq].tx != 0x7fff);
+    if (cq >= 0 && L->s.quests[cq].tx != 0x7fff) { const float dx = L->s.quests[cq].tx, dy = L->s.quests[cq].ty; standAt(dx - 8.f, dy, 0.f); settle(20); questEvent(O_CLEAR, 1, dx, dy, 0); }
+    stage("HOLLOW COURT", cq, "the court broken", runOf(QD_COURT) < 0 && L->s.thread[3] == 255);
+  }
+}
+
+// The journal in a busy middle of a journey: half a dozen villages walked to, work taken in each, rumours heard, then
+// home again. The map at three scales, and the deeds.
+static void mapShots() {
+  g_shots = true;
+  for (int i = 0; i < 120; i++) frame(0, 0);
+  int taken = 0;
+  for (uint32_t seed = 1; seed < 40 && taken < 5; seed++) {
+    Site vil; if (!findSite(seed & 1 ? ST_VILLAGE : ST_TOWN, 0.f, 600.f, 300u + seed * 13u, vil)) continue;
+    standAt(vil.x - 6.f, vil.y + 2.f, 0.f); settle(30);
+    for (int i = 0; i < MAX_ACTORS; i++) {
+      if (!L->actors[i].on || !L->actors[i].person || L->actors[i].follows) continue;
+      talkOpen(i); settle(1);
+      bool got = chooseOpt("ANY WORK") && L->ui == UI_TALK && chooseOpt("I'LL DO IT");
+      talkClose();
+      if (got) { taken++; break; }
+    }
+  }
+  for (int k = 0; k < 5; k++) rumourOfKind(ST_NONE, 500.f, 4000u + k, nullptr, 0);
+  standAt(30.f, 20.f, -0.6f); settle(10);
+  printf("map shots: %d deeds taken, %d places known\n", taken, L->s.nKnown);
+  for (int i = MAX_QUESTS - 1; i >= 0; i--) if (L->s.quests[i].flags & QF_ACTIVE) { L->s.track = (uint8_t)(i + 1); break; }
+  static const float SC[4] = {0.12f, 0.35f, 1.0f, 2.0f};
+  for (int z = 0; z < 4; z++) {
+    if (L->ui != UI_JOURNAL) rpgButtonC();
+    L->page = PG_MAP; L->mapScale = SC[z]; L->mapCx = L->s.px; L->mapCy = L->s.py; settle(3);
+    char nm[32]; snprintf(nm, sizeof nm, "30_map_%d", z); shot(nm);
+  }
+  L->page = PG_DEEDS; settle(3); shot("31_deeds");
+}
+
+// (local check, not CI) Where a way runs into water there must be a bridge you can see and walk over. Find such places
+// by walking the land, stand on the way before the water, look, then walk across.
+static bool wetAt(float wx, float wy) {
+  const float rx = wx - L->s.px, ry = wy - L->s.py, z = sqrtf(rx * rx + ry * ry);
+  return lakeField(atan2f(ry, rx), L->distance + z) > LAKE_T;
+}
+namespace mantis { extern float g_bridgeMax, g_jetty; }
+static int bridgeCheck() {
+  g_shots = true;
+  const bool dockTry = getenv("DOCKTEST") != nullptr;
+  if (dockTry) { g_bridgeMax = 3.f; g_jetty = 1.f; }               // (a small pond stands in for a wide lake)
+  for (int i = 0; i < 120; i++) frame(0, 0);
+  int bridges = 0, bridgesOk = 0, docks = 0, docksOk = 0, shotsB = 0, shotsD = 0;
+  for (int tryN = 0; tryN < 900 && (dockTry ? docks < 1 : (bridges < 3 || docks < 2)); tryN++) {
+    const float ang = tryN * 2.39996f, rad = 30.f + (tryN % 60) * 25.f;
+    standAt(cosf(ang) * rad, sinf(ang) * rad, 0.f); settle(2);
+    float ab[24], ppx, ppy, hw[6]; int nr = rpgRoadsNear(ab, 6, ppx, ppy, hw);
+    for (int k = 0; k < nr; k++) {
+      const float ax = ab[k*4], ay = ab[k*4+1], bx = ab[k*4+2], by = ab[k*4+3], len = sqrtf((bx-ax)*(bx-ax)+(by-ay)*(by-ay));
+      if (len < 20.f) continue;
+      const float ux = (bx - ax) / len, uy = (by - ay) / len;
+      for (float t0 = 0.f; t0 < len - 10.f; t0 += 4.f) {
+        standAt(ax + ux * t0, ay + uy * t0, atan2f(uy, ux)); settle(2);
+        if (wetAt(L->s.px, L->s.py)) continue;
+        float wetT = -1.f, dryT = -1.f;
+        for (float d = 6.f; d < fminf(70.f, len - t0); d += 0.5f) { const bool w = wetAt(L->s.px + ux * d, L->s.py + uy * d); if (w && wetT < 0.f) wetT = d; if (!w && wetT > 0.f && !wetAt(L->s.px + ux * (d + 1.5f), L->s.py + uy * (d + 1.5f))) { dryT = d; break; } }
+        if (wetT < 0.f || dryT < 0.f) continue;
+        const bool wide = dryT - wetT > g_bridgeMax;
+        if (wide ? docks >= 2 : bridges >= 3) continue;
+        const float sx0 = L->s.px, sy0 = L->s.py;
+        for (int f = 0; f < 90; f++) frame(0, 0);                        // (let the survey go round)
+        int stuckF = 0; bool shotTaken = false;
+        for (int f = 0; f < 700; f++) {
+          frame(0.7f, 0.f);
+          const float lat = -(L->s.px - sx0) * uy + (L->s.py - sy0) * ux;
+          const float a = atan2f(uy, ux) - fmaxf(-0.4f, fminf(0.4f, lat * 0.5f)); currentYaw = a; setYaw(a);
+          const float prog = (L->s.px - sx0) * ux + (L->s.py - sy0) * uy;
+          if (!shotTaken && prog > wetT - 7.f) {
+            char nm[32];
+            if (!wide && shotsB < 2) { snprintf(nm, sizeof nm, "40_bridge_%d", shotsB++); shot(nm); }
+            if (wide && shotsD < 2) { snprintf(nm, sizeof nm, "41_dock_%d", shotsD++); shot(nm); }
+            shotTaken = true;
+          }
+          if (prog > dryT + 2.f) break;
+          stuckF = L->walkSpeed < 0.02f ? stuckF + 1 : 0;
+          if (stuckF > 25) break;
+        }
+        float prog = (L->s.px - sx0) * ux + (L->s.py - sy0) * uy;
+        { int deckN = 0, wetN = 0; for (float d = 0.f; d < 15.f; d += 0.5f) { const float qx = L->s.px + ux * d, qy = L->s.py + uy * d; wetN += wetAt(qx, qy); deckN += rpgDeckAt(qx, qy, 0.25f); }
+          char strip[40]; int si = 0; for (float d = 0.f; d < 15.f && si < 30; d += 0.5f) { const float qx = L->s.px + ux * d, qy = L->s.py + uy * d; const bool w = wetAt(qx, qy), dk = rpgDeckAt(qx, qy, 0.25f); strip[si++] = w ? (dk ? '#' : '~') : (dk ? '=' : '.'); } strip[si] = 0;
+          printf("   (ahead, every half metre: [%s]  # deck over water, ~ open water, = deck on land; field dist %.2f)\n", strip, L->distance);
+          const FieldObj* fo = fieldObjects(); float bd = 99; int bt = -1; float bx_ = 0, by_ = 0;
+          for (int q = 0; q < FIELD_N; q++) if (fo[q].solid && fo[q].type != OBJ_NONE) { float d2 = sqrtf(fo[q].x*fo[q].x+fo[q].y*fo[q].y) - fo[q].radius; if (d2 < bd) { bd = d2; bt = fo[q].type; bx_ = fo[q].x; by_ = fo[q].y; } }
+          printf("   (nearest solid %.2f m, type %d at %.1f,%.1f; walkSpeed %.2f; ui %d; yaw %.2f way %.2f; lat %.2f)\n", bd, bt, bx_, by_, L->walkSpeed, L->ui, L->yaw, atan2f(uy, ux), -(L->s.px - sx0) * uy + (L->s.py - sy0) * ux); }
+        if (!wide) {
+          bridges++; const bool ok = prog > dryT + 1.f; bridgesOk += ok;
+          printf("  bridge: water %.1f..%.1f m (%.0f m wide): walked %.1f m  %s\n", wetT, dryT, dryT - wetT, prog, ok ? "ACROSS" : "STOPPED");
+        } else {
+          docks++;
+          int m = -1; for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].kind == AK_FERRY) m = i;
+          const float stopAt = prog;
+          bool across = false;
+          if (m >= 0) {
+            for (int f = 0; f < 200; f++) frame(0, 0);                    // she walks to the end of her dock
+            talkOpen(m); settle(1);
+            if (L->ui == UI_TALK && chooseOpt("ACROSS")) { settle(20); prog = (L->s.px - sx0) * ux + (L->s.py - sy0) * uy; across = prog > dryT - 6.f; }
+            talkClose();
+          }
+          float after = 0.f;
+          if (across) {                                                   // and walk on from the far dock
+            const float qx = L->s.px, qy = L->s.py;
+            for (int f = 0; f < 200; f++) frame(0.7f, 0.f);
+            after = sqrtf((L->s.px - qx) * (L->s.px - qx) + (L->s.py - qy) * (L->s.py - qy));
+            if (shotsD < 3) { shot("41_dock_far"); shotsD = 3; }
+          }
+          const bool ok = across && after > 3.f; docksOk += ok;
+          printf("  dock: water %.1f..%.1f m (%.0f m wide): walked to %.1f m (the dock's end), Maudlin %s, ferried to %.1f m, walked on %.1f m  %s\n",
+                 wetT, dryT, dryT - wetT, stopAt, m >= 0 ? "there" : "MISSING", prog, after, ok ? "ACROSS" : "FAILED");
+        }
+        break;
+      }
+    }
+  }
+  printf("bridges %d/%d walked across; docks %d/%d ferried across\n", bridgesOk, bridges, docksOk, docks);
+  return (bridgesOk == bridges && docksOk == docks) ? 0 : 1;
+}
+
+// (a picture, not a test) a house tapped in a village, and a villager's verbs
+static void bldShot() {
+  g_shots = true;
+  for (int i = 0; i < 120; i++) frame(0, 0);
+  Site v; if (!findSite(ST_VILLAGE, 0.f, 600.f, 77u, v)) return;
+  standAt(v.x - 9.f, v.y + 1.f, 0.f); face(v.x, v.y); settle(60);
+  for (int i = 0; i < buildingCount(); i++) {
+    const Building& b = buildingAt(i);
+    if (b.type != ::mantis::OBJ_HUT) continue;
+    float sx, by, ty; if (!renderProject(b.x - L->s.px, b.y - L->s.py, b.height, sx, by, ty)) continue;
+    rpgTap((int)(sx * 2.f), (int)(by + ty)); settle(2);
+    if (L->target == 300) { shot("50_house"); break; }
+  }
+  L->target = -1; settle(2);
+  for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on && L->actors[i].person) {
+    float sx, by, ty; if (!renderProject(L->actors[i].x - L->s.px, L->actors[i].y - L->s.py, 1.6f, sx, by, ty)) continue;
+    rpgTap((int)(sx * 2.f), (int)(by + ty)); settle(2);
+    if (L->target == i) { shot("51_verbs"); break; }
+  }
 }

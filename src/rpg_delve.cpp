@@ -63,7 +63,7 @@ static void goDown() {
     s.px = L->delveX + cosf(L->delveYaw) * 4.f;
     s.py = L->delveY + sinf(L->delveYaw) * 4.f;
     for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on) despawnActor(i);
-    fieldSetUnder(true);
+    fieldSetUnder(true); universeSetDry(true);       // (the surface's lakes and creeks aren't down here)
     fieldUnderAxis(L->delveX - s.px, L->delveY - s.py, L->delveYaw);
     renderSetUnder(true);
     weatherUnder(true);
@@ -82,7 +82,7 @@ static void goUp() {
     s.px = L->entryX + cosf(back) * 4.f;
     s.py = L->entryY + sinf(back) * 4.f;
     for (int i = 0; i < MAX_ACTORS; i++) if (L->actors[i].on) despawnActor(i);
-    fieldSetUnder(false);
+    fieldSetUnder(false); universeSetDry(false);
     renderSetUnder(false);
     weatherUnder(false);
     L->nearDirty = true;
@@ -95,7 +95,7 @@ static void goUp() {
 void delveAbandon() {
     if (!L->under) return;
     L->under = 0;
-    fieldSetUnder(false);
+    fieldSetUnder(false); universeSetDry(false);
     renderSetUnder(false);
     weatherUnder(false);
     L->fade = 0.f; L->fadeDir = 0.f; s_pending = 0;

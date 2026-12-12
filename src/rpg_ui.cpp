@@ -79,7 +79,7 @@ static void parchment(int x0, int y0, int x1, int y1, uint32_t seed) {
     mark(y0, y1);
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
-            uint32_t h = hash32((uint32_t)(x * 73856093) ^ (uint32_t)(y * 19349663) ^ seed);
+            uint32_t h = hash32((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ seed);
             int e = x - x0 < y - y0 ? x - x0 : y - y0;
             if (x1 - x < e) e = x1 - x;
             if (y1 - y < e) e = y1 - y;
@@ -204,11 +204,12 @@ static void drawDark(float f) {
 // the way you face. Around the bezel sit waypoint pins for everything whose whereabouts you know: the tower (from the
 // very start), your errands' places (or whoever is waiting to hear you're done), your inked marks, the way out of a
 // delve, your lost glimmer. The most pressing one gets the big pin and its name and distance on a slip beside it.
-struct Goal { float x, y; uint16_t col; const char* label; uint8_t glyph; };   // glyph: 0 pin, 1 tower, 2 mark, 3 glimmer, 4 flag
+struct Goal { float x, y; uint16_t col; const char* label; uint8_t glyph; int8_t slot; };   // glyph: 0 pin, 1 tower, 2 mark, 3 glimmer, 4 flag; slot: the deed's (-1: none)
 static int compassGoals(Goal* g, int max) {
     const Save& s = L->s;
     int n = 0;
-    auto add = [&](float x, float y, uint16_t c, const char* l, uint8_t gl) { if (n < max) g[n++] = {x, y, c, l, gl}; };
+    int8_t curSlot = -1;
+    auto add = [&](float x, float y, uint16_t c, const char* l, uint8_t gl) { if (n < max) g[n++] = {x, y, c, l, gl, curSlot}; };
     if (L->under) add(L->delveX, L->delveY, BRASS, "THE WAY OUT", 0);
     const int tr = s.track ? s.track - 1 : -1;                 // the quest you chose to follow goes first (the big pin and its slip)
     for (int pass = 0; pass < 2; pass++)
@@ -217,12 +218,16 @@ static int compassGoals(Goal* g, int max) {
         const QuestRun& q = s.quests[i];
         if (!(q.flags & QF_ACTIVE)) continue;
         const QNode& nd = QUESTS[q.def].nodes[q.node];
-        bool toGiver = nd.obj == O_TALK && (nd.who == W_GIVER || nd.who == W_ORRIN);
-        if (toGiver && (q.gx || q.gy)) add(q.gx, q.gy, INK_RED, q.giverName, nd.who == W_ORRIN ? 1 : 4);
-        else if (q.tx != 0x7fff) add(q.tx, q.ty, INK_RED, q.place, 4);
+        curSlot = (int8_t)i;
+        bool toGiver = nd.obj == O_TALK && (nd.who == W_GIVER || nd.who == W_ORRIN || nd.who == W_ILSABET);
+        const bool mothNight = q.def == QD_MOTH && (nd.obj == O_TALK || nd.obj == O_WITNESS);   // (she's found by night, where you met her)
+        if ((toGiver || mothNight) && (q.gx || q.gy)) add(q.gx, q.gy, INK_RED, q.def == QD_MOTH ? "ILSABET, AFTER DARK" : q.giverName, nd.who == W_ORRIN ? 1 : 4);
+        else if (q.tx != 0x7fff && (q.def < QD_F_WEST || nd.obj == O_VISIT || nd.obj == O_CLEAR || nd.obj == O_SEARCH || nd.who == W_KIN))
+            add(q.tx, q.ty, INK_RED, q.place, 4);                 // (a companion's story points somewhere only when it's about getting there)
+        curSlot = -1;
     }
     if (s.thread[0] == 0) add(113.f, -113.f, rgb565(150, 110, 210), "THE TOWER", 1);   // at the start: the tower
-    if (s.shadeGlimmer && !L->under) add(s.shadeX, s.shadeY, rgb565(240, 205, 90), "YOUR GLIMMER", 3);
+    if (s.shadeGlimmer && !L->under) add(s.shadeX, s.shadeY, rgb565(240, 205, 90), "YOUR LOST GLIMMER", 3);
     for (int i = 0; i < s.nKnown && n < max; i++)               // rumours you haven't run down yet
         if ((s.known[i].flags & KN_RUMOUR) && !(s.known[i].flags & KN_VISITED) && distTo(s.known[i].x, s.known[i].y) < 400.f)
             { float rx, ry; rumourCentre(s.known[i], rx, ry); add(rx, ry, INK, "A RUMOUR", 2); }
@@ -281,11 +286,14 @@ static void drawCompass() {
     }
     // the lubber mark: the way you face
     fill(cx - 1, cy - R - 5, cx + 1, cy - R + 1, INK);
+    // the deed you chose to follow, when it has no place to point at (catch moths: anywhere will do)
+    const int trk = L->s.track ? L->s.track - 1 : -1;
+    const bool placeless = trk >= 0 && trk < MAX_QUESTS && (L->s.quests[trk].flags & QF_ACTIVE) && (!ng || goals[0].slot != trk);
     // waypoint pins on the bezel, the most pressing drawn last (on top)
     for (int i = ng - 1; i >= 0; i--) {
         const Goal& g = goals[i];
         float a = dial(atan2f(g.y - L->s.py, g.x - L->s.px));
-        bool primary = i == 0;
+        bool primary = i == 0 && !placeless;
         int rr = R + 1;
         int px = cx + (int)lroundf(cosf(a) * rr), py = cy + (int)lroundf(sinf(a) * rr);
         int ix = cx + (int)lroundf(cosf(a) * (R - 6)), iy = cy + (int)lroundf(sinf(a) * (R - 6));
@@ -298,7 +306,17 @@ static void drawCompass() {
         else if (g.glyph == 2) { P(px - 1, py - 1, rgb565(240, 230, 210)); P(px + 1, py + 1, rgb565(240, 230, 210)); P(px + 1, py - 1, rgb565(240, 230, 210)); P(px - 1, py + 1, rgb565(240, 230, 210)); }
         else if (g.glyph == 3) P(px, py, rgb565(255, 250, 220));
     }
-    if (ng && L->compassA > 0.9f) {
+    if (placeless && L->compassA > 0.9f) {
+        char lab[24]; snprintf(lab, sizeof lab, "%.18s", questTitle(L->s.quests[trk]));
+        const QuestRun& tq = L->s.quests[trk];
+        const QNode& tn = QUESTS[tq.def].nodes[tq.node];
+        const char* p = tn.obj == O_TALK && tn.who == W_FOLLOWER ? "TALK TO THEM" : "ANYWHERE WILL DO";
+        int w = uiTextWidth(lab, 1) > uiTextWidth(p, 1) ? uiTextWidth(lab, 1) : uiTextWidth(p, 1);
+        int lx = cx - R - 12 - w;
+        parchment(lx - 5, cy - 13, cx - R - 7, cy + 10, 991u);
+        disc(lx - 1, cy - 6, 2, INK_RED);
+        text(lx + 3, cy - 9, lab, INK); text(lx + 3, cy + 1, p, INK_SOFT);
+    } else if (ng && L->compassA > 0.9f) {
         const Goal& g = goals[0];
         char lab[24]; snprintf(lab, sizeof lab, "%.18s", g.label);
         char p[24]; pacesText(p, sizeof p, distTo(g.x, g.y));
@@ -329,6 +347,11 @@ static void drawTarget() {
     } else if (L->target == 200) {
         if (!rpgShadeView(rx, ry)) { L->target = -1; return; }
         hgt = 1.4f; name = "YOUR LOST GLIMMER"; snprintf(info, sizeof info, "%u", (unsigned)L->s.shadeGlimmer);
+    } else if (L->target == 300) {                              // a building: its name, and whose it is
+        Building b; if (!buildingPicked(b)) { L->target = -1; return; }
+        static char bn[28];
+        buildingName(b, bn, sizeof bn, info, sizeof info);
+        rx = b.x - L->s.px; ry = b.y - L->s.py; hgt = b.height; name = bn;
     } else {
         int si = L->target - 100;
         if (si >= L->nNear) { L->target = -1; return; }
@@ -355,16 +378,22 @@ static void drawTarget() {
     text(lx, ly, line, bc, 1, true);
     if (info[0]) text(x0c - uiTextWidth(info, 1) / 2 < 2 ? 2 : x0c - uiTextWidth(info, 1) / 2, ly + 9, info, hostile ? rgb565(255, 170, 150) : rgb565(170, 190, 200), 1, true);
     buildChips();
-    int w = 74, h = 19;
-    int x = bx1 + 6;
-    if (x + w > OW - 4) x = bx0 - 6 - w;
-    if (x < 4) x = 4;
-    int y = cy - (L->nChips * (h + 3)) / 2;
-    if (y < 30) y = 30;
-    if (y + L->nChips * (h + 3) > OH - 6) y = OH - 6 - L->nChips * (h + 3);
+    // the verbs: what would hurt (attack, a bolt) to the target's left, everything else to its right, so a friendly
+    // tap never lands on a blow by mistake
+    const int w = 74, h = 19;
+    int nL = 0, nR = 0;
+    for (int i = 0; i < L->nChips; i++) { const uint8_t v = L->chips[i].verb; if (v == V_ATTACK || v == V_CAST) nL++; else nR++; }
+    int xR = bx1 + 6, xL = bx0 - 6 - w;
+    if (xR + w > OW - 4) xR = OW - 4 - w;
+    if (xL < 4) xL = 4;
+    if (!nL && xR + w > OW - 4 - 1) xR = xL;                       // (nothing on the left: the right column may move over if it must)
+    auto colY = [&](int n) { int y = cy - (n * (h + 3)) / 2; if (y < 30) y = 30; if (y + n * (h + 3) > OH - 6) y = OH - 6 - n * (h + 3); return y; };
+    const int yL = colY(nL), yR = colY(nR);
+    int iL = 0, iR = 0;
     for (int i = 0; i < L->nChips; i++) {
         Chip& c = L->chips[i];
-        c.x = x; c.y = y + i * (h + 3); c.w = w; c.h = h;
+        const bool left = c.verb == V_ATTACK || c.verb == V_CAST;
+        c.x = left ? xL : xR; c.y = left ? yL + (iL++) * (h + 3) : yR + (iR++) * (h + 3); c.w = w; c.h = h;
         uint16_t col = c.col;
         int r = ((col >> 11) & 31) << 3, g = ((col >> 5) & 63) << 2, b = (col & 31) << 3;
         fill(c.x + 1, c.y + 1, c.x + c.w - 2, c.y + c.h - 2, c.enabled ? rgb565(r * 35 / 100, g * 35 / 100, b * 35 / 100) : rgb565(22, 24, 30));
@@ -389,7 +418,14 @@ static int wrapLines(const char* s, int cols, char out[][64], int maxLines) {
     }
     return ln;
 }
-static int talkRows() { const Talk& t = L->talk; return (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) ? 0 : (t.nOpt + 1) / 2; }
+// your answers sit two to a row, unless one of them wouldn't fit in half the width: then one to a row, whole
+static bool talkWide() {
+    const Talk& t = L->talk;
+    if (t.nOpt < 2) return true;
+    for (int i = 0; i < t.nOpt; i++) if (t.opt[i] && (int)strlen(t.opt[i]) > (148 - 12) / 6) return true;
+    return false;
+}
+static int talkRows() { const Talk& t = L->talk; return (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) ? 0 : talkWide() ? t.nOpt : (t.nOpt + 1) / 2; }
 static void drawTalk() {
     const Talk& t = L->talk;
     const int rowsN = talkRows(), optTop = 238 - rowsN * 13;
@@ -399,9 +435,10 @@ static void drawTalk() {
     textE(10, y - 12, t.speaker, rgb565(236, 190, 120));                 // who's speaking, in their own small colour
     for (int i = 0; i < n; i++) textE(10, y + i * 10, lines[i], SUB_TEXT);
     if (!rowsN) return;                                                    // (a tap anywhere goes on)
-    for (int i = 0; i < t.nOpt; i++) {                                     // your answers: two to a row
-        int col = i % 2, row = i / 2;
-        int x = 10 + col * 154, yy = optTop + row * 13 + 2, w = t.nOpt == 1 ? 300 : 148;
+    const bool wide = talkWide();
+    for (int i = 0; i < t.nOpt; i++) {                                     // your answers: two to a row, or one if they're long
+        int col = wide ? 0 : i % 2, row = wide ? i : i / 2;
+        int x = 10 + col * 154, yy = optTop + row * 13 + 2, w = wide ? 300 : 148;
         char lab[40]; snprintf(lab, sizeof lab, "%s", t.opt[i]);
         int maxc = (w - 12) / 6;
         if ((int)strlen(lab) > maxc && maxc > 3) lab[maxc] = 0;
@@ -629,98 +666,273 @@ static void siteGlyph(int x, int y, uint8_t kind, uint16_t c) {
     }
 }
 
+// The map is drawn the way a cartographer would: the land in washes, then the ways between the places you know (a road
+// wide, a lane, a path, a footpath dotted), then the places, then their names, placed so no name lies on another, on a
+// place, or on you. Which names show depends on the scale: from far off only towns, villages and the tower; closer,
+// everything. The deed you're following is red, and if it's off the edge, a red mark on the edge points to it.
+constexpr int MAP_X0 = 18, MAP_X1 = 258, MAP_Y0 = 18, MAP_Y1 = 191, MAP_CX = 138, MAP_CY = 104;
+#define PAPER rgb565(232, 214, 170)
 static void mapToScreen(float wx, float wy, int& sx, int& sy) {
-    sx = 138 + (int)lroundf((wx - L->mapCx) * L->mapScale);
-    sy = 118 + (int)lroundf((wy - L->mapCy) * L->mapScale);
+    sx = MAP_CX + (int)lroundf((wx - L->mapCx) * L->mapScale);
+    sy = MAP_CY + (int)lroundf((wy - L->mapCy) * L->mapScale);
 }
-static bool onMap(int x, int y) { return x >= 18 && x <= 258 && y >= 20 && y <= 216; }
+static bool onMap(int x, int y) { return x >= MAP_X0 + 2 && x <= MAP_X1 - 2 && y >= MAP_Y0 + 2 && y <= MAP_Y1 - 2; }
+static void Pm(int x, int y, uint16_t c) { if (x >= MAP_X0 && x <= MAP_X1 && y >= MAP_Y0 && y <= MAP_Y1) P(x, y, c); }
+static void segm(float ax, float ay, float bx, float by, uint16_t c, int dash, int width) {   // a world segment, clipped to the map
+    int x0, y0, x1, y1; mapToScreen(ax, ay, x0, y0); mapToScreen(bx, by, x1, y1);
+    if ((x0 < MAP_X0 && x1 < MAP_X0) || (x0 > MAP_X1 && x1 > MAP_X1) || (y0 < MAP_Y0 && y1 < MAP_Y0) || (y0 > MAP_Y1 && y1 > MAP_Y1)) return;
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1, err = dx + dy, n = 0;
+    const bool steep = -dy > dx;
+    for (int k = 0; k < 4000; k++) {
+        if (!dash || (n / dash) % 2 == 0) {
+            Pm(x0, y0, c);
+            if (width > 1) { if (steep) Pm(x0 + 1, y0, c); else Pm(x0, y0 + 1, c); }
+        }
+        n++;
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+static void haloText(int x, int y, const char* t, uint16_t c) {   // a name knocked out of the land, as engraved maps do
+    for (int k = 0; k < 4; k++) text(x + (k == 0) - (k == 1), y + (k == 2) - (k == 3), t, PAPER);
+    text(x, y, t, c);
+}
+
+struct MapBox { int16_t x0, y0, x1, y1; };
+static MapBox s_mbox[96]; static int s_mboxN = 0;
+static bool mapFree(int x0, int y0, int x1, int y1) {
+    if (x0 < MAP_X0 + 2 || x1 > MAP_X1 - 2 || y0 < MAP_Y0 + 2 || y1 > MAP_Y1 - 2) return false;
+    for (int i = 0; i < s_mboxN; i++) { const MapBox& b = s_mbox[i]; if (x0 <= b.x1 && x1 >= b.x0 && y0 <= b.y1 && y1 >= b.y0) return false; }
+    return true;
+}
+static void mapClaim(int x0, int y0, int x1, int y1) { if (s_mboxN < 96) s_mbox[s_mboxN++] = {(int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1}; }
+static bool mapLabel(int x, int y, int gw, const char* t, uint16_t c) {   // beside a mark: right, left, above, below; or not at all
+    const int w = uiTextWidth(t, 1);
+    const int cand[8][2] = {{x + gw + 3, y - 3}, {x - gw - 3 - w, y - 3}, {x - w / 2, y - gw - 10}, {x - w / 2, y + gw + 3},
+                            {x - gw, y - gw - 10}, {x - gw, y + gw + 3}, {x + gw - w, y - gw - 10}, {x + gw - w, y + gw + 3}};
+    for (int k = 0; k < 8; k++) {
+        const int lx = cand[k][0], ly = cand[k][1];
+        if (!mapFree(lx - 1, ly - 1, lx + w + 1, ly + 8)) continue;
+        haloText(lx, ly, t, c); mapClaim(lx - 2, ly - 2, lx + w + 2, ly + 9);
+        return true;
+    }
+    return false;
+}
+
+static void drawMapLand() {
+    // the land in washes: near the first hearth, bare paper; farther out, each bearing leans toward its own country.
+    // Sampled every 8 px and blended between (the octants too), so the colours run into each other like wet ink.
+    static const uint8_t SPECIAL[8] = {B_JAPAN, B_KARST, B_RAINFOREST, B_CANYON, B_COAST, B_REDWOODS, B_TUNDRA, B_GROVE};
+    constexpr int G = 8, NX = (MAP_X1 - MAP_X0) / G + 2, NY = (MAP_Y1 - MAP_Y0) / G + 2;
+    static uint8_t rgb[NY][NX][3];
+    for (int j = 0; j < NY; j++)
+        for (int i = 0; i < NX; i++) {
+            const float wx = L->mapCx + (MAP_X0 + i * G - MAP_CX) / L->mapScale, wy = L->mapCy + (MAP_Y0 + j * G - MAP_CY) / L->mapScale;
+            const float d = sqrtf(wx * wx + wy * wy);
+            const float o = atan2f(wy, wx) / 0.7853982f;
+            const int o0 = (((int)floorf(o)) % 8 + 8) % 8, o1 = (o0 + 1) % 8;
+            const float of = o - floorf(o);
+            float* g0 = journeyRampSlot(SPECIAL[o0], "grass", 2);
+            float* g1 = journeyRampSlot(SPECIAL[o1], "grass", 2);
+            float k = d < 80.f ? 0.f : fminf(0.42f, (d - 80.f) / 900.f);
+            k = fmaxf(0.f, k + vnoiseP(wx * 0.01f, wy * 0.01f, 4096, 0x3A9u) * 0.18f - 0.06f);
+            float r = 228, gg = 210, b = 166;
+            if (g0 && g1) {
+                const float gr = g0[0] + (g1[0] - g0[0]) * of, ggr = g0[1] + (g1[1] - g0[1]) * of, gb = g0[2] + (g1[2] - g0[2]) * of;
+                r += (gr - r) * k; gg += (ggr - gg) * k; b += (gb - b) * k;
+            }
+            rgb[j][i][0] = (uint8_t)fminf(255.f, r); rgb[j][i][1] = (uint8_t)fminf(255.f, gg); rgb[j][i][2] = (uint8_t)fminf(255.f, b);
+        }
+    mark(MAP_Y0, MAP_Y1);
+    for (int y = MAP_Y0; y <= MAP_Y1; y++) {
+        const int j = (y - MAP_Y0) / G, fy = (y - MAP_Y0) % G;
+        uint16_t* row = O + y * OW;
+        for (int x = MAP_X0; x <= MAP_X1; x++) {
+            const int i = (x - MAP_X0) / G, fx = (x - MAP_X0) % G;
+            const uint8_t* c00 = rgb[j][i]; const uint8_t* c10 = rgb[j][i + 1]; const uint8_t* c01 = rgb[j + 1][i]; const uint8_t* c11 = rgb[j + 1][i + 1];
+            const int w00 = (G - fx) * (G - fy), w10 = fx * (G - fy), w01 = (G - fx) * fy, w11 = fx * fy;
+            const int jit = (int)(hash32((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ 0x51u) & 7u) - 3;   // the paper's tooth
+            const int r = (c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11) / (G * G) + jit;
+            const int g = (c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11) / (G * G) + jit;
+            const int bb = (c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11) / (G * G) + jit / 2;
+            row[x] = rgb565(r, g, bb);
+        }
+    }
+    // chain-lines: every 100 m, or 500 m from far off, never closer than a finger's width
+    const float step = 100.f * L->mapScale >= 28.f ? 100.f : 500.f * L->mapScale >= 28.f ? 500.f : 1000.f;
+    const uint16_t cl = rgb565(204, 184, 144);
+    for (int k = -12; k <= 12; k++) {
+        int sx, sy; mapToScreen(floorf(L->mapCx / step) * step + k * step, floorf(L->mapCy / step) * step + k * step, sx, sy);
+        if (sx > MAP_X0 && sx < MAP_X1) for (int y = MAP_Y0; y <= MAP_Y1; y += 3) P(sx, y, cl);
+        if (sy > MAP_Y0 && sy < MAP_Y1) for (int x = MAP_X0; x <= MAP_X1; x += 3) P(x, sy, cl);
+    }
+}
+
+static int trackedSlot() {
+    const Save& s = L->s;
+    int tr = s.track ? s.track - 1 : firstQuestSlot();
+    if (tr < 0 || tr >= MAX_QUESTS || !(s.quests[tr].flags & QF_ACTIVE)) tr = firstQuestSlot();
+    return tr;
+}
 
 static void drawMapPage() {
-    // terrain, in the dream's own colours: each bearing from the first hearth leans toward its own country
-    for (int by = 18; by < 218; by += 6)
-        for (int bx = 16; bx < 260; bx += 6) {
-            float wx = L->mapCx + (bx + 3 - 138) / L->mapScale, wy = L->mapCy + (by + 3 - 118) / L->mapScale;
-            float d = sqrtf(wx * wx + wy * wy);
-            int oct = (((int)floorf(atan2f(wy, wx) / 0.7853982f + 0.5f)) % 8 + 8) % 8;
-            static const uint8_t SPECIAL[8] = {B_JAPAN, B_KARST, B_RAINFOREST, B_CANYON, B_COAST, B_REDWOODS, B_TUNDRA, B_GROVE};
-            float* g = journeyRampSlot(SPECIAL[oct], "grass", 2);
-            float k = d < 80.f ? 0.f : fminf(0.42f, (d - 80.f) / 900.f);
-            float n = vnoiseP(wx * 0.01f, wy * 0.01f, 4096, 0x3A9u) * 0.18f;
-            k = fmaxf(0.f, k + n - 0.06f);
-            int r = 228, gg = 210, b = 166;
-            if (g) { r = (int)(r + (g[0] - r) * k); gg = (int)(gg + (g[1] - gg) * k); b = (int)(b + (g[2] - b) * k); }
-            uint32_t h = hash32((uint32_t)(bx * 31 + by * 977));
-            for (int y = by; y < by + 6; y++) for (int x = bx; x < bx + 6; x++) {
-                int jitter = (int)((h >> ((x + y) & 15)) & 7u) - 3;
-                P(x, y, rgb565(r + jitter, gg + jitter, b + jitter / 2));
-            }
-        }
-    mark(18, 218);
-    // a grid of faint chain-lines every 100 m
-    for (int k = -20; k <= 20; k++) {
-        int sx, sy; mapToScreen(floorf(L->mapCx / 100.f) * 100.f + k * 100.f, floorf(L->mapCy / 100.f) * 100.f + k * 100.f, sx, sy);
-        if (sx > 18 && sx < 258) for (int y = 20; y < 216; y += 3) P(sx, y, rgb565(200, 180, 140));
-        if (sy > 20 && sy < 216) for (int x = 18; x < 258; x += 3) P(x, sy, rgb565(200, 180, 140));
-    }
     const Save& s = L->s;
-    if (L->inside) {
-        textC(138, 96, "ORRIN'S TOWER", INK, 2);
-        char ln[40]; snprintf(ln, sizeof ln, "%s, FLOOR %d OF 4", roomName(), L->room + 1);
-        textC(138, 120, ln, INK_SOFT, 1);
-        textC(138, 140, "THE MAP WAITS OUTSIDE THE DOOR.", INK_SOFT, 1);
+    s_mboxN = 0;
+    if (L->inside || L->under) {
+        parchment(MAP_X0, MAP_Y0, MAP_X1, 220, 4242u);
+        if (L->inside) {
+            textC(MAP_CX, 86, "ORRIN'S TOWER", INK, 2);
+            char ln[40]; snprintf(ln, sizeof ln, "%s, FLOOR %d OF 4", roomName(), L->room + 1);
+            textC(MAP_CX, 110, ln, INK_SOFT, 1);
+            textC(MAP_CX, 130, "THE MAP IS OF OUTSIDE.", INK_SOFT, 1);
+        } else {
+            textC(MAP_CX, 92, "NO MAP DOWN HERE", INK, 1);
+            textC(MAP_CX, 112, "THE WAY OUT IS THE WAY YOU CAME.", INK_SOFT, 1);
+        }
         return;
     }
-    if (L->under) {
-        textC(138, 100, "YOU CANNOT MAP", INK, 1);
-        textC(138, 112, "THE DARK", INK, 1);
-        textC(138, 132, "FOLLOW THE WAY. COME BACK UP.", INK_SOFT, 1);
-        return;
+    drawMapLand();
+
+    // the ways
+    static float wv[(MAX_KNOWN + 1) * 4]; static uint8_t wc[MAX_KNOWN + 1];
+    const int nw = rpgMapWays(wv, wc, MAX_KNOWN + 1);
+    for (int i = 0; i < nw; i++) {
+        const float* w = wv + i * 4;
+        switch (wc[i]) {
+            case 3: segm(w[0], w[1], w[2], w[3], rgb565(98, 72, 50), 0, 2); break;                       // a road
+            case 2: segm(w[0], w[1], w[2], w[3], INK_SOFT, 0, 1); break;                       // a lane
+            case 1: segm(w[0], w[1], w[2], w[3], INK_SOFT, 4, 1); break;                       // a path
+            default: segm(w[0], w[1], w[2], w[3], INK_SOFT, 1, 1); break;                      // a footpath, dotted
+        }
     }
-    int ax, ay, bx2, by2;
-    mapToScreen(6.f, 5.f, ax, ay); mapToScreen(113.f - 3.4f, -113.f + 3.4f, bx2, by2);
-    seg(ax, ay, bx2, by2, INK_SOFT, 3);                       // the old road everyone knows
-    for (int i = 0; i < s.trailN; i++) {                      // where you've walked
+    for (int i = 0; i < s.trailN; i++) {                      // where you've walked: a faint red thread
         int k = (s.trailHead - 1 - i + 96) % 96;
         int x, y; mapToScreen(s.trail[k][0], s.trail[k][1], x, y);
-        if (onMap(x, y)) P(x, y, INK_SOFT);
+        if (onMap(x, y)) P(x, y, rgb565(176, 104, 84));
     }
-    // what you know: places you've been (inked firm), places you've heard of (a ring of doubt and a question)
+
+    // you, and the corner the compass rose keeps: nothing is named on top of them
+    int px, py; mapToScreen(s.px, s.py, px, py);
+    mapClaim(px - 8, py - 8, px + 8, py + 8);
+    mapClaim(222, MAP_Y0, MAP_X1, 58);
+
+    // the places. Rumours are a dotted ring of where it might be, and a question mark; known places are inked.
+    struct Lab { int16_t x, y, gw; uint8_t rank; uint8_t rumour; int8_t i; };
+    static Lab lab[MAX_KNOWN]; int nl = 0;
     for (int i = 0; i < s.nKnown; i++) {
-        Site st = siteFromKnown(i);
-        int x, y; mapToScreen(st.x, st.y, x, y);
+        const Known& kn = s.known[i];
+        const bool rumour = (kn.flags & KN_RUMOUR) && !(kn.flags & KN_VISITED);
+        int x, y;
+        if (rumour) {
+            float rx, ry; rumourCentre(kn, rx, ry); mapToScreen(rx, ry, x, y);
+            if (!onMap(x, y)) continue;
+            const int r = (int)(kn.err * 2 * L->mapScale);
+            if (r >= 7) for (int a = 0; a < 48; a += 2) { float t = a * kTau / 48.f; Pm(x + (int)(cosf(t) * r), y + (int)(sinf(t) * r), rgb565(170, 142, 106)); }
+            textC(x + 1, y - 3, "?", INK_SOFT);
+            mapClaim(x - 2, y - 3, x + 2, y + 4);
+            if (nl < MAX_KNOWN) lab[nl++] = {(int16_t)x, (int16_t)y, (int16_t)(r >= 7 ? 3 : 4), 5, 1, (int8_t)i};
+            continue;
+        }
+        mapToScreen(kn.x, kn.y, x, y);
         if (!onMap(x, y)) continue;
-        bool rumour = (st.flags & KN_RUMOUR) && !(st.flags & KN_VISITED);
-        uint16_t c = rumour ? INK_SOFT : ((st.flags & KN_CLEARED) && (st.kind == ST_LAIR || st.kind == ST_RUIN || isDelve(st.kind))) ? INK_SOFT : INK;
-        if (rumour && s.known[i].err) {
-            float rx, ry; rumourCentre(s.known[i], rx, ry); mapToScreen(rx, ry, x, y);
-            int r = (int)(s.known[i].err * 2 * L->mapScale);
-            if (r > 3) for (int a = 0; a < 40; a += 2) { float t = a * kTau / 40.f; int px = x + (int)(cosf(t) * r), py = y + (int)(sinf(t) * r); if (onMap(px, py)) P(px, py, INK_SOFT); }
-            textC(x, y - 3, "?", INK_SOFT);
-        } else siteGlyph(x, y, st.kind, c);
-        if (L->mapScale >= 0.4f && x + 7 + uiTextWidth(st.name, 1) < 258) text(x + 7, y - 3, st.name, c);
+        const bool spent = (kn.flags & KN_CLEARED) && (kn.kind == ST_LAIR || kn.kind == ST_RUIN || isDelve(kn.kind));
+        const uint16_t c = spent ? INK_SOFT : INK;
+        for (int dy = -5; dy <= 4; dy++) for (int dx = -5; dx <= 5; dx++) if (dx * dx + dy * dy <= 22) Pm(x + dx, y + dy, PAPER);   // a clearing to ink on
+        siteGlyph(x, y, kn.kind, c);
+        const int gw = kn.kind == ST_TOWN ? 10 : (kn.kind == ST_FARM || kn.kind == ST_DUNGEON) ? 7 : 5;
+        mapClaim(x - gw, y - (kn.kind == ST_TOWER ? 10 : 6), x + gw + (kn.kind == ST_FARM ? 7 : kn.kind == ST_DUNGEON ? 4 : 0), y + 4);
+        uint8_t rank = kn.kind == ST_TOWN || kn.kind == ST_TOWER ? 1 : kn.kind == ST_VILLAGE ? 2 : (kn.kind == ST_FARM || kn.kind == ST_HEARTH) ? 4 : 3;
+        if (nl < MAX_KNOWN) lab[nl++] = {(int16_t)x, (int16_t)y, (int16_t)gw, rank, 0, (int8_t)i};
     }
-    for (int i = 0; i < MAX_QUESTS; i++) {                    // your quests' flags
+
+    // the deeds' flags: the one you're following in red, with its place named before any other
+    const int tr = trackedSlot();
+    int tqx = 0, tqy = 0; bool tqOn = false;
+    for (int i = 0; i < MAX_QUESTS; i++) {
         const QuestRun& q = s.quests[i];
         if (!(q.flags & QF_ACTIVE) || q.tx == 0x7fff) continue;
         int x, y; mapToScreen(q.tx, q.ty, x, y);
+        if (i == tr) { tqx = x; tqy = y; tqOn = onMap(x, y); }
         if (!onMap(x, y)) continue;
-        vline(x, y - 9, y - 1, INK); fill(x + 1, y - 9, x + 5, y - 6, INK_RED);
+        const bool t = i == tr;
+        vline(x, y - (t ? 12 : 9), y, INK);
+        fill(x + 1, y - (t ? 12 : 9), x + (t ? 7 : 5), y - (t ? 8 : 6), t ? INK_RED : INK_SOFT);
+        if (t) ring(x, y, 3, INK_RED);
+        mapClaim(x - 2, y - (t ? 13 : 10), x + (t ? 8 : 6), y + 1);
     }
-    if (s.shadeGlimmer) { int x, y; mapToScreen(s.shadeX, s.shadeY, x, y); if (onMap(x, y)) { ring(x, y, 4, BRASS_D); disc(x, y, 2, BRASS); } }
-    int px, py; mapToScreen(s.px, s.py, px, py);
-    if (onMap(px, py)) {
-        float a = L->yaw;
-        int tx = px + (int)(cosf(a) * 7), ty = py + (int)(sinf(a) * 7);
-        int lx = px + (int)(cosf(a + 2.5f) * 5), lyy = py + (int)(sinf(a + 2.5f) * 5), rx = px + (int)(cosf(a - 2.5f) * 5), ry = py + (int)(sinf(a - 2.5f) * 5);
-        seg(tx, ty, lx, lyy, INK_RED); seg(tx, ty, rx, ry, INK_RED); seg(lx, lyy, px, py, INK_RED); seg(rx, ry, px, py, INK_RED);
+    if (tqOn) {
+        const QuestRun& q = s.quests[tr];
+        char nm[32]; snprintf(nm, sizeof nm, "%s", q.place[0] ? q.place : questTitle(q));
+        mapLabel(tqx + 4, tqy - 6, 5, nm, INK_RED);
     }
-    int cx = 240, cy = 40;
+    if (s.shadeGlimmer) { int x, y; mapToScreen(s.shadeX, s.shadeY, x, y); if (onMap(x, y)) { ring(x, y, 4, BRASS_D); disc(x, y, 2, BRASS); mapLabel(x, y, 5, "YOUR LOST GLIMMER", BRASS_D); } }
+
+    // names, most important first; from far off, only the great ones
+    const uint8_t maxRank = L->mapScale < 0.2f ? 2 : L->mapScale < 0.45f ? 4 : 5;
+    for (uint8_t r = 1; r <= maxRank; r++)
+        for (int k = 0; k < nl; k++) {
+            if (lab[k].rank != r) continue;
+            const Known& kn = s.known[lab[k].i];
+            Site st = siteFromKnown(lab[k].i);
+            if (tqOn && abs(lab[k].x - tqx) < 6 && abs(lab[k].y - tqy) < 6 && s.quests[tr].place[0] && !strcmp(st.name, s.quests[tr].place)) continue;   // (named already, in red)
+            const bool spent = (kn.flags & KN_CLEARED) && (kn.kind == ST_LAIR || kn.kind == ST_RUIN || isDelve(kn.kind));
+            mapLabel(lab[k].x, lab[k].y, lab[k].gw, st.name, lab[k].rumour || spent || r >= 4 ? INK_SOFT : INK);
+        }
+
+    // you: a red arrowhead, the way you face, on a clearing of its own
+    {
+        disc(px, py, 6, PAPER);
+        const float a = L->yaw;
+        const int tx = px + (int)lroundf(cosf(a) * 6), ty = py + (int)lroundf(sinf(a) * 6);
+        const int lx = px + (int)lroundf(cosf(a + 2.5f) * 5), lyy = py + (int)lroundf(sinf(a + 2.5f) * 5);
+        const int rx = px + (int)lroundf(cosf(a - 2.5f) * 5), ry = py + (int)lroundf(sinf(a - 2.5f) * 5);
+        for (int k = 0; k <= 8; k++) { seg(tx, ty, lx + (px - lx) * k / 8, lyy + (py - lyy) * k / 8, INK_RED); seg(tx, ty, rx + (px - rx) * k / 8, ry + (py - ry) * k / 8, INK_RED); }
+    }
+
+    // the deed you follow, if it's off the edge: a red mark on the edge, pointing, with how far
+    if (tr >= 0 && s.quests[tr].tx != 0x7fff && !tqOn) {
+        const float dx = (float)(tqx - MAP_CX), dy = (float)(tqy - MAP_CY);
+        const float sx = dx != 0.f ? (dx > 0 ? (MAP_X1 - 10 - MAP_CX) / dx : (MAP_X0 + 10 - MAP_CX) / dx) : 1e9f;
+        const float sy = dy != 0.f ? (dy > 0 ? (MAP_Y1 - 10 - MAP_CY) / dy : (MAP_Y0 + 10 - MAP_CY) / dy) : 1e9f;
+        const float t = fminf(sx, sy);
+        const int ex = MAP_CX + (int)(dx * t), ey = MAP_CY + (int)(dy * t);
+        const float a = atan2f(dy, dx);
+        const int hx0 = ex + (int)lroundf(cosf(a) * 7), hy0 = ey + (int)lroundf(sinf(a) * 7);
+        const int bx0 = ex + (int)lroundf(cosf(a + 2.2f) * 6), by0 = ey + (int)lroundf(sinf(a + 2.2f) * 6);
+        const int bx1 = ex + (int)lroundf(cosf(a - 2.2f) * 6), by1 = ey + (int)lroundf(sinf(a - 2.2f) * 6);
+        for (int k = 0; k <= 8; k++) seg(hx0, hy0, bx0 + (bx1 - bx0) * k / 8, by0 + (by1 - by0) * k / 8, INK_RED);
+        const float m = sqrtf((s.quests[tr].tx - s.px) * (s.quests[tr].tx - s.px) + (s.quests[tr].ty - s.py) * (s.quests[tr].ty - s.py));
+        char ln[16]; snprintf(ln, sizeof ln, "%d M", (int)(m / 10.f + 0.5f) * 10);
+        const int w = uiTextWidth(ln, 1);
+        int lx = ex - (int)(cosf(a) * 10) - w / 2, ly = ey - (int)(sinf(a) * 12) - 3;
+        if (lx < MAP_X0 + 3) lx = MAP_X0 + 3;
+        if (lx + w > MAP_X1 - 3) lx = MAP_X1 - 3 - w;
+        haloText(lx, ly, ln, INK_RED);
+    }
+
+    // the rose
+    const int cx = 240, cy = 40;
     seg(cx, cy - 12, cx, cy + 12, INK_SOFT); seg(cx - 12, cy, cx + 12, cy, INK_SOFT);
-    textC(cx, cy - 22, "N", INK);
-    for (int k = 0; k < 3; k++) { int x = 30 + k * 26; disc(x, 204, 9, BRASS_D); disc(x, 204, 7, BRASS); }
-    textC(30, 201, "+", INK); textC(56, 201, "-", INK); textC(82, 201, "*", INK);
-    char ln[40]; snprintf(ln, sizeof ln, "WORLD %u  PLACES KNOWN %d", (unsigned)s.worlds, s.nKnown);
-    text(98, 201, ln, INK_SOFT);
+    for (int k = 0; k < 4; k++) { seg(cx, cy - 12, cx - 3 + k * 2, cy - 4, INK); }
+    haloText(cx - 2, cy - 23, "N", INK);
+    rect(MAP_X0, MAP_Y0, MAP_X1, MAP_Y1, INK_SOFT);                  // the neat-line
+
+    // the margin under the map: the quill's three buttons, and the scale
+    for (int k = 0; k < 3; k++) { int x = 30 + k * 26; disc(x, 206, 9, BRASS_D); disc(x, 206, 7, BRASS); }
+    textC(31, 203, "+", INK); textC(57, 203, "-", INK);
+    ring(82, 206, 3, INK); P(82, 206, INK);                           // (back to you)
+    static const int NICE[] = {10, 20, 50, 100, 200, 500, 1000, 2000, 5000};
+    int metres = NICE[0];
+    for (int k = 0; k < 9; k++) if (NICE[k] * L->mapScale <= 64.f) metres = NICE[k];
+    const int bw = (int)(metres * L->mapScale + 0.5f), bx = 104, by = 208;
+    for (int k = 0; k < 4; k++) fill(bx + bw * k / 4, by - 1, bx + bw * (k + 1) / 4 - 1, by + 1, (k & 1) ? PAPER : INK);
+    rect(bx, by - 2, bx + bw, by + 2, INK);
+    char ln[24];
+    if (metres >= 1000) snprintf(ln, sizeof ln, "%d KM", metres / 1000); else snprintf(ln, sizeof ln, "%d M", metres);
+    text(bx + bw + 5, by - 3, ln, INK_SOFT);
+    if (s.worlds > 1) { snprintf(ln, sizeof ln, "WORLD %u", (unsigned)s.worlds); text(MAP_X1 - uiTextWidth(ln, 1), by - 3, ln, INK_SOFT); }
 }
 
 static int16_t s_deedY0[MAX_QUESTS], s_deedY1[MAX_QUESTS]; static uint8_t s_deedSlot[MAX_QUESTS]; static int s_deedN = 0;   // (where each deed sits on the page)
@@ -730,7 +942,7 @@ static void drawDeedsPage() {
     int y = 42;
     char ln[96];
     s_deedN = 0;
-    const int tr = s.track ? s.track - 1 : firstQuestSlot();
+    const int tr = trackedSlot();
     for (int i = 0; i < MAX_QUESTS; i++) {
         const QuestRun& q = s.quests[i];
         if (!(q.flags & QF_ACTIVE)) continue;
@@ -966,7 +1178,7 @@ static void journalTap(int x, int y) {
         return;
     }
     if (L->page != PG_MAP || L->under) return;
-    if (y >= 194 && y <= 214 && x < 94) {
+    if (y >= 194 && y <= 222 && x < 94) {
         if (x < 43) L->mapScale = fminf(L->mapScale * 1.5f, 2.f);
         else if (x < 69) L->mapScale = fmaxf(L->mapScale / 1.5f, 0.08f);
         else { L->mapCx = L->s.px; L->mapCy = L->s.py; }
@@ -994,8 +1206,9 @@ bool uiTap(int x, int y) {
             if (t.nOpt == 1 && t.opt[0] && !strcmp(t.opt[0], "...")) { talkChoose(0); return true; }
             int rowsN = talkRows(), top = 238 - rowsN * 13;
             if (y >= top - 2) {
-                int row = (y - top + 2) / 13, col = t.nOpt == 1 ? 0 : (x >= 160 ? 1 : 0);
-                int i = row * 2 + col;
+                const bool wide = talkWide();
+                int row = (y - top + 2) / 13, col = wide ? 0 : (x >= 160 ? 1 : 0);
+                int i = wide ? row : row * 2 + col;
                 if (i >= 0 && i < t.nOpt) talkChoose(i);
             }
             return true;
@@ -1070,6 +1283,8 @@ void uiDraw(uint16_t* ov, bool allowed) {
         sig = h32(sig, (uint32_t)(L->mapCx * 4.f) ^ ((uint32_t)(L->mapCy * 4.f) << 12) ^ (uint32_t)(L->mapScale * 1000.f));
         sig = h32(sig, L->s.glimmer ^ (uint32_t)L->s.equipW << 20 ^ (uint32_t)L->s.equipA << 24 ^ (uint32_t)L->s.draughts[0] << 8 ^ (uint32_t)L->s.equipC << 16);
         sig = h32(sig, hash32((uint32_t)(unsigned char)L->talk.text[0] + (uint32_t)strlen(L->talk.text) * 977u + (uint32_t)(unsigned char)L->talk.text[20] + (uint32_t)L->talk.nOpt * 131u));
+        for (int i = 0; i < MAX_QUESTS; i++) sig = h32(sig, (uint32_t)L->s.quests[i].def << 16 ^ (uint32_t)L->s.quests[i].node << 8 ^ L->s.quests[i].have ^ (uint32_t)L->s.quests[i].flags << 24);
+        for (int i = 0; i < L->talk.nOpt; i++) if (L->talk.opt[i]) sig = h32(sig, (uint32_t)(unsigned char)L->talk.opt[i][0] * 131u + (uint32_t)strlen(L->talk.opt[i]));
         sig = h32(sig, (uint32_t)L->s.nKnown * 977u + L->s.sflags + (uint32_t)L->spellSel * 31u + (uint32_t)L->dream.picked * 7u + (uint32_t)L->s.rises + (uint32_t)L->s.track * 7919u);
         if (L->ui == UI_TALK || L->ui == UI_TRADE) for (int i = 0; i < 3; i++) sig = h32(sig, L->notes[i].t > 0.f ? (uint32_t)(L->notes[i].t * 8.f) + 1u : 0u);
         if (L->ui == UI_DREAM) sig = h32(sig, (uint32_t)(L->dream.t * 4.f));

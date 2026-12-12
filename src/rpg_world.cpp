@@ -14,6 +14,7 @@
 #include "audio.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace mantis {
 namespace rpg {
@@ -63,7 +64,7 @@ Site siteAtCell(int16_t cx, int16_t cy, bool* exists) {
         snprintf(st.name, sizeof st.name, "ORRIN'S TOWER");
         *exists = true; return st;
     }
-    uint32_t h = h32(seed ^ 0x51AEu, (uint32_t)(cx * 73856093) ^ (uint32_t)(cy * 19349663));
+    uint32_t h = h32(seed ^ 0x51AEu, (uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u);
     int ring = abs(cx) > abs(cy) ? abs(cx) : abs(cy);
     float chance = ring <= 1 ? 0.8f : 0.6f;
     if (frand01(h) > chance) return st;
@@ -157,7 +158,7 @@ bool rumourOfKind(uint8_t kind, float maxD, uint32_t salt, char* out, int n) {
     if (!got) return false;
     int m = mastery(SK_CARTOGRAPHY);
     float err = m >= 3 ? 0.f : (55.f + frand01(salt) * 35.f) * (m >= 1 ? 0.7f : 1.f) * (L->s.equipC == IT_MAPCASE ? 0.6f : 1.f);
-    knowPlace(pick, KN_RUMOUR, err);
+    if (knowPlace(pick, KN_RUMOUR, err) < 0) return false;          // (the journal's full of places you've been: no room for talk)
     practice(SK_CARTOGRAPHY, 1.5f);
     if (out) snprintf(out, n, "%s", pick.name);
     return true;
@@ -257,6 +258,29 @@ bool findSite(uint8_t kind, float minD, float maxD, uint32_t salt, Site& out) {
     return got;
 }
 
+// somewhere that way (within 40 degrees of it): a place people go (for a companion who wants to walk west)
+bool findSiteToward(float dx, float dy, float minD, float maxD, uint32_t salt, Site& out) {
+    const float dl = sqrtf(dx * dx + dy * dy); if (dl < 1e-3f) return false;
+    dx /= dl; dy /= dl;
+    int16_t pcx = cellOf(L->s.px), pcy = cellOf(L->s.py);
+    int R = (int)(maxD / CELL) + 1;
+    float best = 1e9f; bool got = false;
+    for (int cy = -R; cy <= R; cy++)
+        for (int cx = -R; cx <= R; cx++) {
+            if ((cx * dx + cy * dy) < 0.f) continue;                 // (not behind you)
+            bool ex; Site st = siteAtCell((int16_t)(pcx + cx), (int16_t)(pcy + cy), &ex);
+            if (!ex) continue;
+            if (!(isSettlement(st.kind) || st.kind == ST_HEARTH || st.kind == ST_SHRINE || st.kind == ST_STONE)) continue;
+            int k = knownAt(st.x, st.y, 34.f);
+            if (k >= 0) st = siteFromKnown(k);
+            const float ox = st.x - L->s.px, oy = st.y - L->s.py, d = sqrtf(ox * ox + oy * oy);
+            if (d < minD || d > maxD || (ox * dx + oy * dy) < d * 0.77f) continue;
+            const float score = -d + frand01(salt ^ st.seed) * 80.f;     // the farthest that way, near enough
+            if (score < best) { best = score; out = st; got = true; }
+        }
+    return got;
+}
+
 // a fall: a new world, generated around the places you knew; you wake at the first hearth, by the tower
 void worldReseed() {
     L->s.seenSp[0] = L->s.seenSp[1] = 0;                // a new world, new animals
@@ -275,14 +299,67 @@ void worldReseed() {
     questsOnFall();
 }
 
-static void pinSite(int& slot, const Site& st) {
+// the buildings standing near you this frame (houses, the inn, barns, wells, fields): a tap on one names it
+static Building s_bld[PIN_N]; static int s_bldN = 0;
+int buildingCount() { return s_bldN; }
+const Building& buildingAt(int i) { return s_bld[i < 0 ? 0 : i >= s_bldN ? s_bldN - 1 : i]; }
+
+static struct { uint32_t seed; uint8_t type, nth; bool on; } s_pickB;
+void buildingPick(int i) { const Building& b = buildingAt(i); s_pickB = {b.siteSeed, b.type, b.nth, true}; }
+bool buildingPicked(Building& out) {
+    if (!s_pickB.on) return false;
+    for (int i = 0; i < s_bldN; i++) if (s_bld[i].siteSeed == s_pickB.seed && s_bld[i].type == s_pickB.type && s_bld[i].nth == s_pickB.nth) { out = s_bld[i]; return true; }
+    return false;
+}
+// what a building is called, and whose it is: the people of the place, by the house they keep
+void buildingName(const Building& b, char* name, int nn, char* info, int ni) {
+    info[0] = 0;
+    const Site* st = b.site >= 0 && b.site < L->nNear && L->near[b.site].seed == b.siteSeed ? &L->near[b.site] : nullptr;
+    if (b.type == OBJ_WELL) { snprintf(name, nn, "%s", st && st->kind == ST_TOWN ? "THE TOWN WELL" : "THE WELL"); if (st) snprintf(info, ni, "%s", st->name); return; }
+    if (b.type == OBJ_CROPS) {
+        static const char CROP[6][16] = {"BARLEY", "BEANS", "OATS", "CABBAGES", "FLAX", "TURNIPS"};
+        snprintf(name, nn, "%s", CROP[(hash32(b.siteSeed ^ 0xC2u) + b.nth * 2u + b.var) % 6u]);
+        if (st) snprintf(info, ni, "%s", st->name);
+        return;
+    }
+    if (!st) { snprintf(name, nn, "A HOUSE"); return; }
+    int slot = b.nth;
+    const char* fixed = nullptr;
+    if (st->kind == ST_TOWN) {                                       // the inn, the smithy, the merchant's, the watch, the chapel
+        static const int8_t SLOT[5] = {0, 3, 2, 1, 4};
+        static const char* const WHAT[5] = {nullptr, "THE SMITHY", "THE MERCHANT'S", "THE WATCH HOUSE", "THE CHAPEL"};
+        slot = b.nth < 5 ? SLOT[b.nth] : -1; fixed = b.nth < 5 ? WHAT[b.nth] : "A TOWN HOUSE";
+        if (b.nth == 0) {
+            static const char INN[8][20] = {"THE DROWSY HARE", "THE LANTERN AND KEY", "THE WET DOG", "THE CROOKED STAR", "THE MOTH'S REST", "THE THREE CROWS", "THE KETTLE", "THE PALE STAG"};
+            fixed = INN[hash32(st->seed ^ 0x1AAu) % 8u];
+        }
+    } else if (st->kind == ST_FARM && b.nth > 0) { snprintf(name, nn, "%s", b.var == 3 ? "THE BARN" : "A STORE-HOUSE"); snprintf(info, ni, "%s", st->name); return; }
+    if (slot < 0) { snprintf(name, nn, "%s", fixed ? fixed : "A HOUSE"); snprintf(info, ni, "%s", st->name); return; }
+    Person p = personAt(st->seed, st->kind, st->x, st->y, slot);
+    char first[12]; int k = 0; while (p.name[k] && p.name[k] != ' ' && k < 11) { first[k] = p.name[k]; k++; } first[k] = 0;
+    const PersonMem* m = personMemById(p.id);
+    if (fixed) snprintf(name, nn, "%s", fixed);
+    else {
+        const char* kind = st->kind == ST_FARM ? "FARMHOUSE" : p.role == RO_MILLER ? "MILL" : p.role == RO_HUNTER ? "LODGE" : p.role == RO_WEAVER ? "LOOM-HOUSE" : "HOUSE";
+        if (p.role == RO_ELDER) snprintf(name, nn, "THE ELDER'S HOUSE"); else snprintf(name, nn, "%s'S %s", first, kind);
+    }
+    if (m && (m->flags & PM_DEAD)) snprintf(info, ni, "SHUT. NOBODY KEEPS IT NOW");
+    else snprintf(info, ni, "%.17s, %s", p.name, ROLES[p.role].name);
+}
+
+static void pinSite(int& slot, const Site& st, int si) {
     float rx = st.x - L->s.px, ry = st.y - L->s.py;
     float o = frand01(st.seed) * kTau;
     float co = cosf(o), so = sinf(o);
+    uint8_t nth[OBJ_PROP + 1]; memset(nth, 0, sizeof nth);                 // (the first hut, the second...: which one this is)
     auto at = [&](float ox, float oy, uint8_t type, uint8_t var, float a, float b, float r, bool solid) {
         if (slot >= PIN_N) return;
         uint32_t sd = st.seed ^ (uint32_t)(slot * 977);
-        fieldPin(slot, rx + ox * co - oy * so, ry + ox * so + oy * co, type, var, a, b, r, sd, solid);
+        const float px = rx + ox * co - oy * so, py = ry + ox * so + oy * co;
+        fieldPin(slot, px, py, type, var, a, b, r, sd, solid);
+        if ((type == OBJ_HUT || type == OBJ_WELL || type == OBJ_CROPS) && isSettlement(st.kind) && s_bldN < PIN_N)
+            s_bld[s_bldN++] = {L->s.px + px, L->s.py + py, type == OBJ_HUT ? a : type == OBJ_CROPS ? a * 0.5f : 0.9f, type == OBJ_HUT ? b : type == OBJ_WELL ? 1.4f : 0.6f,
+                               st.seed, (int8_t)si, type, var, nth[type]++};
         slot++;
     };
     switch (st.kind) {
@@ -373,7 +450,8 @@ void worldPins() {
         order[j] = i; dd[j] = d;
     }
     int slot = 0;
-    for (int k = 0; k < m && slot < PIN_N; k++) pinSite(slot, L->near[order[k]]);
+    s_bldN = 0;
+    for (int k = 0; k < m && slot < PIN_N; k++) pinSite(slot, L->near[order[k]], order[k]);
     for (; slot < PIN_N; slot++) fieldUnpin(slot);
 }
 
@@ -384,7 +462,7 @@ void worldTick(float dt) {
     worldRefreshNear(false);
     {   // the roads near you: cached for the near field (nothing grows on them), refreshed as the places around you change
         static bool hooked = false;
-        if (!hooked) { fieldSetRoadTest(::mantis::rpgOnRoad); hooked = true; }
+        if (!hooked) { fieldSetRoadTest(::mantis::rpgOnRoad); fieldSetBridgeTest(::mantis::rpgOnBridge); hooked = true; }
         static float tickPx = 1e9f, tickPy = 1e9f;
         const float jx = L->s.px - tickPx, jy = L->s.py - tickPy;
         const bool jumped = jx * jx + jy * jy > 5.f * 5.f;              // carried somewhere (a ferry, a door, a waking): the field was just re-grown
@@ -394,6 +472,7 @@ void worldTick(float dt) {
             ::mantis::roadsCache(); fieldClearRoads(jumped);
             lastNear = L->nNear; lastPx = L->s.px; lastPy = L->s.py;
         }
+        ::mantis::waysSurveyTick();
     }
     if (L->inside) return;                                             // the room pins its own (interiorTick)
     if (L->under) { worldPins(); return; }
@@ -494,9 +573,74 @@ int rpgRoadsNear(float* abxy, int maxRoads, float& px, float& py, float* halfW) 
     return n;
 }
 
+// The ways you know, for the map: the same rule the world lays its roads by, over the places you've found (a rumour's
+// place isn't known well enough to have a way drawn to it). cls: 0 footpath, 1 path, 2 lane, 3 road.
+int rpgMapWays(float* abxy, uint8_t* cls, int maxWays) {
+    if (!L) return 0;
+    const Save& s = L->s;
+    struct Pt { float x, y; uint8_t k; };
+    struct W { float ax, ay, bx, by, len; uint8_t c; };
+    static Pt p[MAX_KNOWN]; static W c[MAX_KNOWN], keep[MAX_KNOWN + 1];
+    int n = 0, nc = 0, nk = 0;
+    for (int i = 0; i < s.nKnown; i++) {
+        const Known& k = s.known[i];
+        if ((k.flags & KN_RUMOUR) && !(k.flags & KN_VISITED)) continue;
+        p[n++] = {(float)k.x, (float)k.y, k.kind};
+    }
+    auto settles = [](uint8_t k) { return isSettlement(k) || k == ST_HEARTH || k == ST_TOWER; };
+    auto clsOf = [](float hw) -> uint8_t { return hw > 1.f ? 3 : hw > 0.7f ? 2 : hw > 0.5f ? 1 : 0; };
+    for (int i = 0; i < n; i++) {
+        const bool settle = settles(p[i].k);
+        int best = -1; float bd = settle ? 280.f * 280.f : 140.f * 140.f;
+        for (int j = 0; j < n; j++) {
+            if (j == i || !settles(p[j].k) || (!settle && p[j].k == ST_HEARTH)) continue;
+            float dx = p[j].x - p[i].x, dy = p[j].y - p[i].y, dd = dx * dx + dy * dy;
+            if (dd < bd) { bd = dd; best = j; }
+        }
+        if (best < 0) continue;
+        bool dup = false;
+        for (int k = 0; k < nc && !dup; k++)
+            dup = (fabsf(c[k].ax - p[best].x) < 0.5f && fabsf(c[k].ay - p[best].y) < 0.5f && fabsf(c[k].bx - p[i].x) < 0.5f && fabsf(c[k].by - p[i].y) < 0.5f);
+        if (!dup) c[nc++] = {p[i].x, p[i].y, p[best].x, p[best].y, sqrtf(bd), clsOf(wayWidth(p[i].k, p[best].k))};
+    }
+    for (int i = 0; i < nc; i++) for (int j = i + 1; j < nc; j++) if (c[j].len < c[i].len) { W t = c[i]; c[i] = c[j]; c[j] = t; }
+    keep[nk++] = {HEARTH0_X, HEARTH0_Y, TOWER_X - 3.4f, TOWER_Y + 3.4f, 0.f, 0};   // the old road to the tower: a footpath
+    for (int i = 0; i < nc; i++) {
+        bool ok = true;
+        for (int k = 0; k < nk && ok; k++) if (crosses(c[i].ax, c[i].ay, c[i].bx, c[i].by, keep[k].ax, keep[k].ay, keep[k].bx, keep[k].by)) ok = false;
+        if (ok) keep[nk++] = c[i];
+    }
+    int m = nk < maxWays ? nk : maxWays;
+    for (int i = 0; i < m; i++) { abxy[i * 4] = keep[i].ax; abxy[i * 4 + 1] = keep[i].ay; abxy[i * 4 + 2] = keep[i].bx; abxy[i * 4 + 3] = keep[i].by; cls[i] = keep[i].c; }
+    return m;
+}
+
 // is this spot (relative to you) on a road or footpath, or just beside one? (the near field keeps them clear)
 static float s_rd[8 * 4], s_rw[8]; static int s_rn = 0; static float s_rpx = 0.f, s_rpy = 0.f;
-void roadsCache() { s_rn = rpgRoadsNear(s_rd, 8, s_rpx, s_rpy, s_rw); }
+#ifdef HOST
+float g_bridgeMax = 24.f, g_jetty = 5.f;                         // (host checks can shrink them, to try the ferry on a small pond)
+#define BRIDGE_MAX g_bridgeMax
+#define JETTY g_jetty
+#else
+constexpr float BRIDGE_MAX = 24.f, JETTY = 5.f;                  // longest bridge; how far a dock runs out
+#endif
+struct Span { float t0, t1; };
+static Span s_span[8][3]; static uint8_t s_spanN[8]; static int s_survey = 0;
+static int s_svT = -1;                       // the metre the survey's at, on way s_survey (-1: start a way)
+static float s_svOpen, s_svLast; static Span s_svSp[3]; static uint8_t s_svN;
+void roadsCache() {
+    float od[8 * 4]; Span os[8][3]; uint8_t on[8]; const int orn = s_rn;
+    memcpy(od, s_rd, sizeof od); memcpy(os, s_span, sizeof os); memcpy(on, s_spanN, sizeof on);
+    s_rn = rpgRoadsNear(s_rd, 8, s_rpx, s_rpy, s_rw);
+    for (int i = 0; i < 8; i++) {                                                // a way that's still here keeps its survey
+        s_spanN[i] = 0;
+        for (int j = 0; j < orn && i < s_rn; j++)
+            if (fabsf(od[j * 4] - s_rd[i * 4]) < 0.01f && fabsf(od[j * 4 + 1] - s_rd[i * 4 + 1]) < 0.01f && fabsf(od[j * 4 + 2] - s_rd[i * 4 + 2]) < 0.01f && fabsf(od[j * 4 + 3] - s_rd[i * 4 + 3]) < 0.01f) {
+                memcpy(s_span[i], os[j], sizeof os[j]); s_spanN[i] = on[j]; break;
+            }
+    }
+    s_survey = 0; s_svT = -1;
+}
 bool rpgOnRoad(float relX, float relY) {
     if (!L || L->inside) return false;
     const float wx = L->s.px + relX, wy = L->s.py + relY;
@@ -507,6 +651,93 @@ bool rpgOnRoad(float relX, float relY) {
         if (qx * qx + qy * qy < r * r) return true;
     }
     return false;
+}
+
+// A way meets water and goes over it. Water that's narrow enough (BRIDGE_MAX) gets a plank bridge the whole way across;
+// wider water gets a short dock out from each shore, and Maudlin Reed at the near one to pole you across, free. The
+// water itself is never moved: each way is surveyed for where the dream puts its water, one way a frame, round and
+// round, so the cost is small and the same every frame. A deck is at least a stride and a half wide (a footpath's
+// too, or nobody could keep to it). Drawn by render_rogue.inc and walked by fieldStep with the same width.
+float rpgDeckHalf(float roadHalf) { return roadHalf > 0.75f ? roadHalf : 0.75f; }
+static bool wetWorld(float wx, float wy) {
+    const float rx = wx - L->s.px, ry = wy - L->s.py, z = sqrtf(rx * rx + ry * ry);
+    return lakeField(atan2f(ry, rx), L->distance + z) > LAKE_T;
+}
+// The survey walks the middle of each near way a metre at a time (the one line the dream holds still as you walk along
+// it: off to the sides its water reshapes as you come), 32 metres a frame, so the cost is fixed and small. A way is done when its
+// stretch within 80 m of you is walked (far enough to see both shores of water too wide to bridge before you're there); then the next way. All the near ways are fresh again every second or two.
+void waysSurveyTick() {
+    if (!L || L->inside || L->under || s_rn <= 0) return;
+    for (int step = 0; step < 32; step++) {
+        if (s_survey >= s_rn) s_survey = 0;
+        const int i = s_survey;
+        const float ax = s_rd[i * 4], ay = s_rd[i * 4 + 1], vx = s_rd[i * 4 + 2] - ax, vy = s_rd[i * 4 + 3] - ay;
+        const float len = sqrtf(vx * vx + vy * vy);
+        if (len < 1.f) { s_spanN[i] = 0; s_survey++; s_svT = -1; continue; }
+        const float ux = vx / len, uy = vy / len;
+        const float tm = (L->s.px - ax) * ux + (L->s.py - ay) * uy;
+        const int ta = (int)fmaxf(0.f, tm - 80.f), tb = (int)fminf(len, tm + 80.f);
+        if (s_svT < 0) { s_svT = ta; s_svOpen = -1.f; s_svLast = -9.f; s_svN = 0; }
+        const float t = (float)s_svT;
+        const bool w = wetWorld(ax + ux * t, ay + uy * t);
+        if (w) { if (s_svOpen < 0.f) s_svOpen = t; s_svLast = t; }
+        else if (s_svOpen >= 0.f && t - s_svLast > 1.5f) {                  // (a step of dry land in the reeds isn't a shore)
+            if (s_svN < 3) s_svSp[s_svN++] = {s_svOpen - 1.f, s_svLast + 1.f};
+            s_svOpen = -1.f;
+        }
+        if (++s_svT > tb) {                                                    // this way's done: its spans stand until the next pass
+            if (s_svOpen >= 0.f && s_svN < 3) s_svSp[s_svN++] = {s_svOpen - 1.f, s_svLast + 1.f};
+            memcpy(s_span[i], s_svSp, sizeof s_svSp); s_spanN[i] = s_svN;
+            s_survey++; s_svT = -1;
+        }
+    }
+}
+// is this world spot on a deck? Water on a way is always decked (a bridge, a boardwalk where a shore laps its edge, the
+// docks), except the open stretch between the docks of water too wide to bridge: that's Maudlin's.
+bool rpgDeckAt(float wx, float wy, float pad) {
+    if (!L || L->inside || L->under) return false;
+    int bi = -1; float bd = 1e9f, bt = 0.f;
+    for (int i = 0; i < s_rn; i++) {                                             // the way it's on (the nearest, if two meet)
+        const float ax = s_rd[i * 4], ay = s_rd[i * 4 + 1], vx = s_rd[i * 4 + 2] - ax, vy = s_rd[i * 4 + 3] - ay, l2 = vx * vx + vy * vy;
+        if (l2 < 1e-3f) continue;
+        float t = ((wx - ax) * vx + (wy - ay) * vy) / l2; t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        const float qx = ax + vx * t - wx, qy = ay + vy * t - wy, d2 = qx * qx + qy * qy, r = rpgDeckHalf(s_rw[i]) + pad;
+        if (d2 < r * r && d2 < bd) { bd = d2; bi = i; bt = t * sqrtf(l2); }
+    }
+    if (bi < 0) return false;
+    for (int k = 0; k < s_spanN[bi]; k++) {
+        const Span& sp = s_span[bi][k];
+        if (sp.t1 - sp.t0 > BRIDGE_MAX && bt > sp.t0 + JETTY && bt < sp.t1 - JETTY) return false;   // open water: the ferry's
+    }
+    return true;
+}
+bool rpgOnBridge(float relX, float relY) {                                       // (the deck, and the body's half-width)
+    return L && rpgDeckAt(L->s.px + relX, L->s.py + relY, 0.25f);
+}
+// the nearest water too wide to bridge, on a way near you: where its near dock ends, and where the far one sets you down
+bool rpgFerryDock(float& nx, float& ny, float& fx, float& fy, float& fyaw) {
+    if (!L || L->inside || L->under) return false;
+    float best = 45.f; bool got = false;
+    for (int i = 0; i < s_rn; i++)
+        for (int k = 0; k < s_spanN[i]; k++) {
+            const Span& sp = s_span[i][k];
+            if (sp.t1 - sp.t0 <= BRIDGE_MAX) continue;
+            const float ax = s_rd[i * 4], ay = s_rd[i * 4 + 1], vx = s_rd[i * 4 + 2] - ax, vy = s_rd[i * 4 + 3] - ay;
+            const float len = sqrtf(vx * vx + vy * vy); if (len < 1.f) continue;
+            const float ux = vx / len, uy = vy / len;
+            const float tm = (L->s.px - ax) * ux + (L->s.py - ay) * uy;
+            const bool fromStart = fabsf(tm - sp.t0) <= fabsf(tm - sp.t1);       // which shore you're on
+            // she waits half a metre from the end of her dock; you're set down two metres in from the end of the far one
+            // (so when you land, and the far dock becomes the near one, she's a stride and a half behind you, not in you)
+            const float tn = fromStart ? sp.t0 + JETTY - 0.5f : sp.t1 - JETTY + 0.5f;
+            const float tf = fromStart ? sp.t1 - JETTY + 2.0f : sp.t0 + JETTY - 2.0f;
+            const float ex = ax + ux * tn - L->s.px, ey = ay + uy * tn - L->s.py, d = sqrtf(ex * ex + ey * ey);
+            if (d >= best) continue;
+            best = d; got = true;
+            nx = ax + ux * tn; ny = ay + uy * tn; fx = ax + ux * tf; fy = ay + uy * tf;
+            fyaw = fromStart ? atan2f(uy, ux) : atan2f(-uy, -ux);                // facing on, toward the far shore's land
+        }
+    return got;
 }
 
 bool rpgShadeView(float& x, float& y) {

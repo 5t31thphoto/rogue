@@ -183,7 +183,7 @@ static void goIn() {
     fieldSetInside(true);
     const RoomDef& R = room();
     arrive(L->inX + cosf(DOOR_A) * (R.R - 1.3f), L->inY + sinf(DOOR_A) * (R.R - 1.3f), -1.5708f);   // just inside the door, facing in
-    note("%s", sflag(L->s, SF_MET_ORRIN) ? "THE TOWER. IT'S BIGGER INSIDE. OF COURSE IT IS." : "IT'S BIGGER INSIDE. OF COURSE IT IS.");
+    note("%s", sflag(L->s, SF_MET_ORRIN) ? "THE TOWER. THE STAIRS CLIMB HIGHER THAN THE WALLS DO." : "THE STAIRS CLIMB HIGHER THAN THE WALLS DO.");
     practice(SK_CARTOGRAPHY, 1.f);
 }
 static void goOut() {
@@ -270,7 +270,7 @@ bool interiorUse(int si, uint8_t verb) {
             int school = (int)((st.seed >> 3) % 6u);
             static const uint8_t SK[6] = {SK_DESTRUCTION, SK_RESTORATION, SK_MYSTICISM, SK_ALCHEMY, SK_OMENS, SK_CARTOGRAPHY};
             char title[64]; book(title, sizeof title, st.seed + s.nights, school);
-            if (used & (1u << (si & 7))) snprintf(t, sizeof t, "%s. YOU'VE READ ENOUGH OF IT FOR ONE DAY; THE WORDS HAVE STARTED SWAPPING PLACES.", title);
+            if (used & (1u << (si & 7))) snprintf(t, sizeof t, "%s. YOU'VE READ ENOUGH OF IT FOR ONE DAY. THE WORDS HAVE STARTED SWAPPING PLACES.", title);
             else {
                 snprintf(t, sizeof t, "%s. YOU READ UNTIL THE CANDLE GUTTERS, AND SOMETHING IN YOU SETTLES.", title);
                 used |= (uint8_t)(1u << (si & 7));
