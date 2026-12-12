@@ -852,7 +852,7 @@ const ActorFrame* beastFrameA(int sp, uint8_t clip, uint8_t fi, bool hi, bool ma
     return paintInto(sk, su, px, rgb, sp, clip, fi, hi, key);
 }
 const ActorFrame* beastFrame(int sp, bool act, bool hi) { return beastFrameA(sp, act ? CL_STRIKE : CL_STAND, act ? 1 : 0, hi, true); }
-void bestiaryPump() { bestiaryPumpFor(0xFFFFFFFFu); }
+void bestiaryPump() { bestiaryPumpFor(0xFFFFFFFFu, false); }
 // A creature's frame over several ticks, in parts: (0) its drawing up to the carving, (1..) the carving a band of rows at a
 // time, then its drawing again past the carving (the face, the coat; the canvas muted until the carving's point), then the
 // bake a band of rows at a time into the slot it will live in. Every part puts down exactly what one go would have.
@@ -900,10 +900,13 @@ static int cjStep() {                                                  // one pa
     return kind;
 }
 // at most budgetUs, a part at a time (the first part of a call always goes, so the queue never stalls)
-uint32_t bestiaryPumpFor(uint32_t budgetUs) {
+#ifdef HOST
+uint32_t g_dbgBParts = 0;
+#endif
+uint32_t bestiaryPumpFor(uint32_t budgetUs, bool strict) {
     static uint32_t cost[4] = {300, 200, 100, 300};                   // drawing, carving band, bake band, a folk frame (running estimates)
     const uint32_t t0 = kit::nowUs();
-    bool did = false;
+    bool did = strict;                                                // (strict: never start a part the time left won't cover)
     if (!s_sp || !cachesReady()) return 0;
     for (;;) {
         const uint32_t used = kit::nowUs() - t0;
@@ -912,6 +915,9 @@ uint32_t bestiaryPumpFor(uint32_t budgetUs) {
             if (did && used + cost[k] > budgetUs) break;
             did = true;
             const uint32_t ta = kit::nowUs();
+#ifdef HOST
+            g_dbgBParts++;
+#endif
             cjStep();
             cost[k] = (cost[k] * 3 + (kit::nowUs() - ta)) / 4;
             continue;

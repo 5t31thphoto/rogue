@@ -1,4 +1,39 @@
-# Rogue Mantis: checkpoint 0.5.8 status
+# Rogue Mantis: checkpoint 0.5.9 status
+
+0.5.9: input on its own clock, a frame builder that can't stall the frame, roads by destination, and the compass
+follows the quest you choose.
+
+* **Input never waits for a frame.** `src/input.cpp`.
+  * A task on core 0 wakes every 10 ms: the IMU every tick, the touch screen and buttons every other tick.
+  * It integrates the turn over the real time between readings (v27's filters, unchanged) and times taps (< 500 ms)
+    and holds (650 ms) on its own clock.
+  * The game takes every tap, hold and button press since its last frame, in order. The strongest flick since the last
+    frame sets the hook.
+  * The internal I2C bus (touch, IMU, vibration, clock) is shared under one lock.
+  * The host runs the same tick once a frame, so every test exercises it.
+* **The frame builder can't stall the frame.**
+  * It works from an allowance: a seventh of the measured frame, 0.6 to 4 ms, capped at 14 ms.
+  * A part only starts when the allowance covers what that kind of part costs. Only a full allowance lets one part go
+    regardless, so nothing stalls behind a costly part.
+  * The queue is prioritised: someone not yet visible, then your follower or target, then what's on screen, then
+    frames ahead of need. Requests nobody repeats for a second are dropped.
+  * Far figures walk in four strides, and near frames start at 7 m.
+  * Arriving in a village: 658 parts (was 3,084); standing in it: 140 then none (was 875).
+* **Ways by destination.**
+  * A town gets a road (1.1 m to a side), villages a lane (0.8), hamlets and hearths a path (0.55). The tower, a
+    rumoured place or any lone site gets a narrow footpath (0.45), the old way to the tower included.
+  * Each place joins its nearest settlement. Shortest first, and no way is laid across another: no knots, rumours or
+    not.
+  * Nothing grows on a way. The near field won't spawn there, and when the ways change, what stands on them is cleared:
+    beyond 14 m, or everywhere just after you've been carried somewhere.
+* **The compass follows the quest you choose.** Tap a deed in the journal and it's marked TRACKED; the compass's big pin
+  and slip follow it. Tap the slip beside the compass to step to your next quest. Kept in the save: version 9; 7 and 8
+  saves load as they were.
+* **Fish card:** a tap puts it away (after a second). It also leaves by itself after 5 s.
+* **Still to do:** a way can still run into a lake. The lakes come from the walking distance and direction, not from map
+  positions, so routing round them needs that mapping first.
+
+## 0.5.8
 
 0.5.8 fixes the controls and fishing, adds a follower, makes bugs easier to spot, and builds every frame in small parts.
 

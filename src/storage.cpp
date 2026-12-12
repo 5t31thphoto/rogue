@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "input.h"
 #include "display.h"
 #include "mgimage.h"
 #include "mem.h"
@@ -172,7 +173,7 @@ bool storageLoadTrophy(int idx, uint16_t* out) {
     return true;
 }
 void storageDate(char* out, int n) {
-    auto dt = M5.Rtc.getDateTime();
+    inputBusLock(); auto dt = M5.Rtc.getDateTime(); inputBusUnlock();   // (the bus is the input task's too)
     if (dt.date.year < 2020) { out[0] = 0; return; }
     snprintf(out, n, "%04d-%02d-%02d %02d:%02d", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes);
 }

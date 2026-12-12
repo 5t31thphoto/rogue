@@ -961,17 +961,39 @@ bool figureReady(uint32_t key, const Recipe& r, uint8_t act, bool hi) {
 }
 
 // ask ahead: a little ring of recipes waiting to be painted, one frame a call to pump()
-struct Want { uint32_t key; Recipe r; uint8_t hi, frame; };
+// What's wanted, most urgent first. prio 0: someone can't be seen at all until this is made; 1: the one walking with
+// you, or someone close; 2: the frame on screen now; 3: ahead of need (the rest of a stride). The game asks again every
+// frame for what it still needs; what nobody has asked for in a second (they walked off, turned round) is dropped.
+struct Want { uint32_t key; Recipe r; uint8_t hi, frame, prio; uint32_t asked; };
 static Want s_want[64];
 static int s_wantN = 0;
+static uint32_t s_askTick = 0;                                      // (frames, counted by the pump)
 static bool jobMaking(uint32_t k, bool hi, uint8_t frame);
-void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi) {
+void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi, uint8_t prio) {
     if (figureReady(key, r, frame, hi)) return;
     if (jobMaking(keyOf(key, r), hi, frame)) return;
-    for (int i = 0; i < s_wantN; i++) if (s_want[i].key == key && s_want[i].hi == (uint8_t)hi && s_want[i].frame == frame) return;
-    if (s_wantN < 64) s_want[s_wantN++] = {key, r, (uint8_t)hi, frame};
+    for (int i = 0; i < s_wantN; i++) if (s_want[i].key == key && s_want[i].hi == (uint8_t)hi && s_want[i].frame == frame) {
+        s_want[i].asked = s_askTick; if (prio < s_want[i].prio) s_want[i].prio = prio; return;
+    }
+    int at = s_wantN < 64 ? s_wantN++ : -1;
+    if (at < 0) {                                                   // full: it takes the place of the least urgent, if it's more so
+        int worst = 0; for (int i = 1; i < 64; i++) if (s_want[i].prio > s_want[worst].prio || (s_want[i].prio == s_want[worst].prio && s_want[i].asked < s_want[worst].asked)) worst = i;
+        if (s_want[worst].prio <= prio) return;
+        at = worst;
+    }
+    s_want[at] = {key, r, (uint8_t)hi, frame, prio, s_askTick};
 }
-void warm(uint32_t key, const Recipe& r, bool hi) { warmFrame(key, r, FR_IDLE, hi); warmFrame(key, r, FR_ACT, hi); }
+static void dropWant(int i) { for (int j = i + 1; j < s_wantN; j++) s_want[j - 1] = s_want[j]; s_wantN--; }
+static int nextWant() {                                             // the most urgent still wanted (stale ones dropped on the way)
+    int best = -1;
+    for (int i = 0; i < s_wantN;) {
+        if (s_askTick - s_want[i].asked > 30) { dropWant(i); continue; }
+        if (best < 0 || s_want[i].prio < s_want[best].prio) best = i;
+        i++;
+    }
+    return best;
+}
+void warm(uint32_t key, const Recipe& r, bool hi) { warmFrame(key, r, FR_IDLE, hi, 2); warmFrame(key, r, FR_ACT, hi, 3); }
 #ifdef HOST
 #include <time.h>
 uint32_t nowUs() { return (uint32_t)((double)clock() * (1000000.0 / CLOCKS_PER_SEC)); }
@@ -1031,12 +1053,22 @@ static void jobStep() {                                             // one part 
 // Work through the queue for at most budgetUs, one small part at a time (a piece of a person, a stage of a frame, a band
 // of its bake). A part that won't fit in what's left of the slice waits for the next tick: a crowd takes more ticks,
 // never a longer one.
-void pump() { pumpFor(0xFFFFFFFFu); }
-uint32_t pumpFor(uint32_t budgetUs) {
+void pump() { pumpFor(0xFFFFFFFFu, false); }
+#ifdef HOST
+uint32_t g_dbgParts = 0;                                            // (host tests: parts done)
+#define COUNT_PART() g_dbgParts++
+#else
+#define COUNT_PART()
+#endif
+void frameTick() { s_askTick++; }
+// strict: no part is started unless the time left covers what that kind of part has been costing (the caller keeps an
+// allowance that fills each frame, so the builder's share of the frame is bounded on average, whatever a part costs).
+// Not strict: the first part goes regardless (the allowance is full: the queue must not stall behind a costly part).
+uint32_t pumpFor(uint32_t budgetUs, bool strict) {
     static uint32_t costPiece = 150, costStage = 100, costBand = 60;  // what each kind of part has been costing (running estimates)
     const uint32_t t0 = nowUs();
     if (!ready()) return 0;
-    bool did = false;                                                 // (the first part of a tick always goes: the queue never stalls)
+    bool did = strict;
     for (;;) {
         const uint32_t used = nowUs() - t0;
         if (s_job.on) {
@@ -1044,30 +1076,32 @@ uint32_t pumpFor(uint32_t budgetUs) {
             if (did && used + (baking ? costBand : costStage) > budgetUs) break;
             did = true;
             const uint32_t ta = nowUs();
+            COUNT_PART();
             jobStep();
             uint32_t& est = baking ? costBand : costStage;
             est = (est * 3 + (nowUs() - ta)) / 4;
             continue;
         }
-        if (!s_wantN) break;
-        Want& w = s_want[0];
+        const int wi = nextWant();
+        if (wi < 0) break;
+        Want& w = s_want[wi];
         const bool hi = w.hi != 0;
-        if (figureReady(w.key, w.r, w.frame, hi)) { for (int i = 1; i < s_wantN; i++) s_want[i - 1] = s_want[i]; s_wantN--; continue; }
+        if (figureReady(w.key, w.r, w.frame, hi)) { dropWant(wi); continue; }
         if (turnedFrame(w.frame) && !piecesStep(w.r, (hi ? 2 : 1) | 0x100)) {
             if (did && used + costPiece > budgetUs) break;
             did = true;
             const uint32_t ta = nowUs();
+            COUNT_PART();
             if (!piecesStep(w.r, hi ? 2 : 1) && !findPieces(recipeKey(w.r), hi ? 2 : 1, false)) break;   // (out of memory: leave it)
             costPiece = (costPiece * 3 + (nowUs() - ta)) / 4;
             continue;
         }
         if (!jobStart(w)) break;
-        for (int i = 1; i < s_wantN; i++) s_want[i - 1] = s_want[i];
-        s_wantN--;
+        dropWant(wi);
     }
     return nowUs() - t0;
 }
-uint8_t walkFrame(float stride) { int f = (int)floorf(stride * 8.f); return (uint8_t)(2 + (f & 7)); }
+uint8_t walkFrame(float stride, bool fine) { int f = (int)floorf(stride * 8.f); if (!fine) f &= ~1; return (uint8_t)(2 + (f & 7)); }   // (far: four strides, the even ones)
 
 // ================================================================================================ wardrobes
 static uint32_t hx(uint32_t a, uint32_t b) { uint32_t h = a * 2654435761u ^ (b + 0x9E3779B9u + (a << 6) + (a >> 2)); h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; return h; }

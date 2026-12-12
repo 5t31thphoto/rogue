@@ -141,7 +141,7 @@ uint8_t clipFrames(uint8_t clip);
 const ActorFrame* beastFrame(int sp, bool act, bool hi);
 const ActorFrame* beastFrameA(int sp, uint8_t clip, uint8_t fi, bool hi, bool mayPaint = true);   // mayPaint false: only if it's ready (else queued)
 void     bestiaryPump();                                  // paint everything queued (sheets, tests)
-uint32_t bestiaryPumpFor(uint32_t budgetUs);             // work the queue for at most budgetUs
+uint32_t bestiaryPumpFor(uint32_t budgetUs, bool strict = false);   // work the queue for at most budgetUs (strict: never start a part that won't fit)
 inline bool isFolk(uint8_t k) { return k == AK_FOLK || k == AK_MINER || k == AK_GUARD; }
 
 struct Actor {
@@ -252,7 +252,7 @@ enum : uint8_t {
 
 // ================================================================== the save (/rogue/save.bin)
 constexpr uint32_t SAVE_MAGIC = 0x524D3033u;   // "RM03"
-constexpr uint16_t SAVE_VERSION = 8;                  // 8: a follower (a 7 save loads, with no one following)
+constexpr uint16_t SAVE_VERSION = 9;                  // 8: a follower; 9: the quest the compass follows (7 and 8 saves load as they were)
 struct Save {
     uint32_t magic;
     uint16_t version, size;
@@ -287,6 +287,8 @@ struct Save {
     // ---- 8: who walks with you (one at a time: a person, or a creature you've calmed). Kept whole, so they come back
     // exactly as they were wherever you load.
     struct Follow { uint8_t on, kind, folkVar, role; int8_t species; uint8_t pad[3]; uint32_t seed, person; char name[18]; uint8_t hasLook; kit::Recipe look; } fol;
+    // ---- 9: which quest the compass follows (its slot + 1; 0: none chosen, the first in hand)
+    uint8_t track; uint8_t pad9[3];
 };
 inline bool sflag(const Save& s, uint8_t f) { return (s.sflags >> f) & 1u; }
 
@@ -472,6 +474,7 @@ void     takeFollower(int slot);                      // they walk with you now 
 void     partWays();                                  // the one walking with you goes their own way
 int      followerSlot();                              // their actor slot, or -1
 void     followUpdate(float dt);                      // keep them with you (each tick)
+const char* compassPrimary(float& x, float& y);       // what the compass's big pin points at (its name), or null
 int      actorUnder(int x, int y);                    // the person or creature under a finger (panel px), or -1
 void     followStep(Actor& a, float dt, float& vx, float& vy);   // the follower's move this tick (from the actors' tick)
 void     folkName(uint32_t seed, char* out, int n);       // a name in the land where you stand (sex from the seed)

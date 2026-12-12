@@ -83,9 +83,11 @@ void initControls() {
     loadBias();                                                    // on the device: last session's learned bias
 }
 
-void updateControls(float dt, float &outYaw, float &outSpeed, bool &trying) {
-    M5.update();
-
+// One reading of the IMU, integrated over the real time since the last one. Taken at the top of each frame and again
+// partway through it (controlsPoll), so a slow frame doesn't leave a turn half-measured. The filters are v27's.
+static float s_flickPeak = 0.f;                                      // the strongest flick since the frame began
+static void imuSample(float dtFallback) {
+    float dt = dtFallback;
     if (M5.Imu.update()) {
         auto d = M5.Imu.getImuData();
         // integrate over the real time since the last sample (the IMU doesn't deliver every loop)
@@ -99,7 +101,7 @@ void updateControls(float dt, float &outYaw, float &outSpeed, bool &trying) {
         float an = len(a);
         V3 an1 = an > 0.2f ? sc(a, 1.f / an) : s_up;
         if (!s_init) { s_up = an1; s_aLP = an1; s_init = true; }
-        s_flickDps = fabsf(d.gyro.x - s_bias.x);                   // a flick of the top toward you or away
+        s_flickPeak = fmaxf(s_flickPeak, fabsf(d.gyro.x - s_bias.x));   // a flick of the top toward you or away (its peak, this frame)
         V3 wc = sub(w, s_bias);
 
         // Gravity in the device frame: carried along by the gyro (instant), pulled gently toward the
@@ -156,12 +158,36 @@ void updateControls(float dt, float &outYaw, float &outSpeed, bool &trying) {
         forwardSpeed += (targetSpeed - forwardSpeed) * (1.f - powf(0.86f, dt / 0.05f));   // (the same ease at any frame rate)
         if (!s_trying && forwardSpeed < 0.03f) forwardSpeed = 0.f;
     }
+}
 
-    s_dtAvg += (fminf(dt, 0.1f) - s_dtAvg) * 0.05f;
-    float predict = fminf(0.1f, fmaxf(0.03f, s_dtAvg + 0.015f));
-    outYaw = s_yaw + s_rateSm * DEG2RAD * predict;                 // lead the latency
+// the input task's reading (every 10 ms, on its own clock: input.cpp)
+void controlsService() { imuSample(0.01f); }
+
+// the game's look at it, once a frame
+#ifndef HOST
+static portMUX_TYPE s_ctlMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+void controlsRead(float dt, float &outYaw, float &outSpeed, bool &trying) {
+#ifndef HOST
+    portENTER_CRITICAL(&s_ctlMux);
+#endif
+    s_flickDps = s_flickPeak; s_flickPeak = 0.f;                   // the strongest flick since the last frame
+    const float yaw = s_yaw, rate = s_rateSm;
     outSpeed = forwardSpeed;
     trying = s_trying;
+#ifndef HOST
+    portEXIT_CRITICAL(&s_ctlMux);
+#endif
+    s_dtAvg += (fminf(dt, 0.1f) - s_dtAvg) * 0.05f;
+    float predict = fminf(0.1f, fmaxf(0.03f, s_dtAvg + 0.015f));
+    outYaw = yaw + rate * DEG2RAD * predict;                       // lead the latency
+}
+
+// all in one go (benches and tests that drive the IMU directly)
+void updateControls(float dt, float &outYaw, float &outSpeed, bool &trying) {
+    M5.update();
+    controlsService();
+    controlsRead(dt, outYaw, outSpeed, trying);
 }
 
 }

@@ -896,14 +896,22 @@ int rpgActorViews(ActorView* out, int max) {
                 else v.flip = false;
             }
         }
-        uint8_t pf = kit::frameOf(view, pose);
+        // how much each frame matters: the one walking with you and the one you've picked come before the rest
+        const uint8_t pri = (a.follows || L->target == i) ? 1 : 2;
+        const uint8_t farPose = pose >= 2 ? kit::walkFrame(a.stride, false) : pose;   // (far off, a stride in four)
+        uint8_t pf = kit::frameOf(view, farPose);
         const uint32_t pkey = a.person ? a.person : a.seed;
         bool shown = true;
         if (a.hasLook && !kit::figureReady(pkey, a.look, pf)) {         // (nothing is painted on the spot during play: it's queued)
-            kit::warmFrame(pkey, a.look, pf);
+            kit::warmFrame(pkey, a.look, pf, false, pri);
             uint8_t alt = kit::frameOf(view, 0);                       // the same side standing, if that's ready; else the front
             if (kit::figureReady(pkey, a.look, alt)) pf = alt;
-            else { kit::warmFrame(pkey, a.look, alt); kit::warmFrame(pkey, a.look, 0); pf = 0; shown = kit::figureReady(pkey, a.look, 0); }
+            else {
+                kit::warmFrame(pkey, a.look, alt, false, pri);
+                shown = kit::figureReady(pkey, a.look, 0);
+                kit::warmFrame(pkey, a.look, 0, false, shown ? pri : 0);   // nothing of them to show at all yet: most urgent
+                pf = 0;
+            }
         }
         v.art = a.hasLook && shown ? kit::figure(pkey, a.look, pf) : nullptr;
         if (a.hasLook && !shown) v.alpha = 0.f;                         // not built yet: not seen yet (never a stand-in)
@@ -933,11 +941,13 @@ int rpgActorViews(ActorView* out, int max) {
             else { int nk = namedKit(a.kind); if (nk >= 0) { nr = kit::named((uint8_t)nk); rr = &nr; key = 0x4E00u + nk; } }
             if (rr) {
                 uint8_t hf = kit::frameOf(view, pose);
-                // near frames are painted before they're needed: within 12 m, the whole cycle in the view they're seen from
-                if (d2 < 12.f * 12.f) {
-                    kit::warmFrame(key, *rr, hf, true);
-                    if (pose >= 2) for (uint8_t q = 2; q < 10; q++) kit::warmFrame(key, *rr, kit::frameOf(view, q), true);
-                    else kit::warmFrame(key, *rr, kit::frameOf(view, 0), true);
+                // near frames: from 7 m, the one they'll be seen in and their standing frame from that side; the rest of
+                // the stride, ahead of need, only for someone close and walking
+                if (d2 < 7.f * 7.f) {
+                    const uint8_t np = (a.follows || L->target == i || d2 < 4.5f * 4.5f) ? 1 : 2;
+                    kit::warmFrame(key, *rr, hf, true, np);
+                    kit::warmFrame(key, *rr, kit::frameOf(view, 0), true, np);
+                    if (pose >= 2) for (uint8_t q = 2; q < 10; q++) kit::warmFrame(key, *rr, kit::frameOf(view, q), true, 3);
                 }
                 if (d2 < 6.5f * 6.5f) {
                     if (kit::figureReady(key, *rr, hf, true)) v.artHi = kit::figure(key, *rr, hf, true);
@@ -950,7 +960,6 @@ int rpgActorViews(ActorView* out, int max) {
                         if (!v.artHi && kit::figureReady(key, *rr, kit::frameOf(view, 0), true)) v.artHi = kit::figure(key, *rr, kit::frameOf(view, 0), true);
                     }
                 }
-                if (d2 < 9.f * 9.f && !v.artHi) kit::warm(key, *rr, true);
             }
         }
     }

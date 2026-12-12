@@ -553,6 +553,73 @@ int main(int argc, char** argv) {
   check(L->s.glimmer >= g && L->s.shadeGlimmer == 0, "walk back to where you fell and take it up again");
   (void)activeQuests;
 
+  // ---------------------------------------------------------------- roads: a network, never a knot; nothing grows on them
+  {
+    auto roadCheck = [&](const char* where) {
+      float ab[8 * 4], hw[8], ppx, ppy;
+      int n = rpgRoadsNear(ab, 8, ppx, ppy, hw);
+      int crossings = 0;
+      for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+        auto shared = [](float x0, float y0, float x1, float y1) { return fabsf(x0 - x1) < 1.f && fabsf(y0 - y1) < 1.f; };
+        const float *A = ab + i * 4, *B = ab + j * 4;
+        if (shared(A[0], A[1], B[0], B[1]) || shared(A[0], A[1], B[2], B[3]) || shared(A[2], A[3], B[0], B[1]) || shared(A[2], A[3], B[2], B[3])) continue;
+        auto sd = [](float px, float py, float qx, float qy, float rx, float ry) { return (qx - px) * (ry - py) - (qy - py) * (rx - px); };
+        float d1 = sd(A[0], A[1], A[2], A[3], B[0], B[1]), d2 = sd(A[0], A[1], A[2], A[3], B[2], B[3]), d3 = sd(B[0], B[1], B[2], B[3], A[0], A[1]), d4 = sd(B[0], B[1], B[2], B[3], A[2], A[3]);
+        if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0))) crossings++;
+      }
+      int onRoad = 0, wide = 0;
+      const FieldObj* o = fieldObjects();
+      for (int k = 0; k < FIELD_N - PIN_N; k++) {
+        if (o[k].type == OBJ_NONE) continue;
+        const float wx = L->s.px + o[k].x, wy = L->s.py + o[k].y;
+        for (int i = 0; i < n; i++) {
+          const float *A = ab + i * 4; float vx = A[2] - A[0], vy = A[3] - A[1], l2 = vx * vx + vy * vy;
+          float t = l2 > 1e-3f ? ((wx - A[0]) * vx + (wy - A[1]) * vy) / l2 : 0.f; t = t < 0 ? 0 : t > 1 ? 1 : t;
+          float qx = A[0] + vx * t - wx, qy = A[1] + vy * t - wy;
+          if (qx * qx + qy * qy < (hw[i] + 0.3f) * (hw[i] + 0.3f)) { onRoad++; break; }
+        }
+      }
+      for (int i = 0; i < n; i++) wide += hw[i] > 1.2f;
+      int foot = 0; for (int i = 0; i < n; i++) foot += hw[i] <= 0.6f;
+      printf("  (%s: %d ways near, %d footpaths, %d crossing, %d things standing on them)\n", where, n, foot, crossings, onRoad);
+      check(crossings == 0, where);
+      check(onRoad == 0 && wide == 0, "roads: nothing stands on them; none wider than a town's road");
+    };
+    Site rv;
+    if (findSite(ST_VILLAGE, 40.f, 600.f, 31u, rv)) { standAt(rv.x - 10.f, rv.y + 3.f, 0.f); settle(30); roadCheck("roads: by a village, none cross"); shot("21_village_ways"); }
+    for (int k = 0; k < 6; k++) rumourOfKind(ST_NONE, 600.f, 900u + k, nullptr, 0);   // hear of half a dozen places
+    L->nearDirty = true; settle(30);
+    roadCheck("roads: after hearing rumours, still none cross");
+    for (int i = 0; i < 150; i++) frame(0.7f, 0.f);                // and walking on
+    roadCheck("roads: walking on, none cross");
+    standAt(HEARTH0_X + 6.f, HEARTH0_Y - 6.f, atan2f(TOWER_Y - HEARTH0_Y, TOWER_X - HEARTH0_X)); settle(30); shot("22_tower_footpath");
+    { Site tv; if (findSite(ST_TOWN, 40.f, 900.f, 5u, tv)) {          // on a town's road, looking along it toward the town
+        standAt(tv.x - 30.f, tv.y, 0.f); settle(10);
+        float ab[8 * 4], hw[8], ppx, ppy; int n = rpgRoadsNear(ab, 8, ppx, ppy, hw), bi = -1;
+        for (int i = 0; i < n; i++) if (hw[i] > 1.f) bi = i;
+        if (bi >= 0) {
+          const float *A = ab + bi * 4; const bool aIsTown = fabsf(A[0] - tv.x) < 2.f && fabsf(A[1] - tv.y) < 2.f;
+          const float fx = aIsTown ? A[2] : A[0], fy = aIsTown ? A[3] : A[1], tx = aIsTown ? A[0] : A[2], ty = aIsTown ? A[1] : A[3];
+          const float sx = tx + (fx - tx) * 0.35f, sy = ty + (fy - ty) * 0.35f;
+          standAt(sx, sy, atan2f(ty - sy, tx - sx)); settle(30); shot("23_town_road");
+        } else printf("  (no town road found near that town)\n");
+    } }
+  }
+
+  // ---------------------------------------------------------------- the compass follows the quest you choose
+  {
+    int act = 0, slotB = -1; for (int i = 0; i < MAX_QUESTS; i++) if (L->s.quests[i].flags & QF_ACTIVE) { act++; if (act == 2) slotB = i; }
+    if (act >= 2) {
+      float gx, gy; const char* before = compassPrimary(gx, gy);
+      L->s.track = (uint8_t)(slotB + 1);
+      const char* after = compassPrimary(gx, gy);
+      printf("  (compass: \"%s\" -> \"%s\")\n", before ? before : "-", after ? after : "-");
+      const QuestRun& q = L->s.quests[slotB];
+      check(after && (!strcmp(after, q.place) || !strcmp(after, q.giverName)), "compass: it follows the quest you choose");
+      L->s.track = 0;
+    } else printf("  (compass: only %d quest in hand; skipped)\n", act);
+  }
+
   // ---------------------------------------------------------------- a follower
   {
     // a press held on someone, where they stand on the screen (turn to them first)
@@ -579,7 +646,20 @@ int main(int argc, char** argv) {
         if (foe >= 0) { int was2 = followerSlot(); check(holdOn(foe) && followerSlot() == was2, "follower: a hold on someone who won't come does nothing (and doesn't mute)"); } }
       check(holdOn(who) && followerSlot() == who && L->s.fol.on && L->s.fol.person == p1, "follower: press and hold on someone and they walk with you");
       // walk away from the village: they keep up, a few steps behind
-      face(fv.x - 200.f, fv.y + 2.f);
+      {   // walk off in the clearest direction (nothing solid in the next 20 m)
+        float bestA = 0.f, bestClear = -1.f; const FieldObj* fo = fieldObjects();
+        for (int k = 0; k < 16; k++) {
+          const float ang = k * 0.3927f, hx2 = cosf(ang), hy2 = sinf(ang);
+          float clear = 30.f;
+          for (int q = 0; q < FIELD_N; q++) {
+            if (!fo[q].solid) continue;
+            const float along = fo[q].x * hx2 + fo[q].y * hy2, lat = fabsf(-fo[q].x * hy2 + fo[q].y * hx2);
+            if (along > 0.f && lat < fo[q].radius + 1.2f && along < clear) clear = along;
+          }
+          if (clear > bestClear) { bestClear = clear; bestA = ang; }
+        }
+        face(L->s.px + cosf(bestA) * 50.f, L->s.py + sinf(bestA) * 50.f);
+      }
       int walkingFrames = 0, behindFrames = 0; float worstD = 0.f;
       for (int i = 0; i < 300; i++) {
         frame(0.7f, 0.f);

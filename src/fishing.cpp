@@ -117,6 +117,7 @@ bool fishingTap(float yaw, float distance) {
         return true;
     }
     if (V.state == FS_WAIT || V.state == FS_CAST) { enter(FS_STOW); sfxFish(FISH_STOW, 0.f); return true; }
+    if (V.state == FS_LANDED && V.t > 1.f) { enter(FS_STOW); return true; }   // a tap on the card: let it go, rod away (it's already on your card)
     return false;
 }
 

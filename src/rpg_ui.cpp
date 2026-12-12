@@ -210,7 +210,10 @@ static int compassGoals(Goal* g, int max) {
     int n = 0;
     auto add = [&](float x, float y, uint16_t c, const char* l, uint8_t gl) { if (n < max) g[n++] = {x, y, c, l, gl}; };
     if (L->under) add(L->delveX, L->delveY, BRASS, "THE WAY OUT", 0);
+    const int tr = s.track ? s.track - 1 : -1;                 // the quest you chose to follow goes first (the big pin and its slip)
+    for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < MAX_QUESTS; i++) {                     // your quests' next steps, where you know them
+        if ((pass == 0) != (i == tr)) continue;
         const QuestRun& q = s.quests[i];
         if (!(q.flags & QF_ACTIVE)) continue;
         const QNode& nd = QUESTS[q.def].nodes[q.node];
@@ -224,6 +227,17 @@ static int compassGoals(Goal* g, int max) {
         if ((s.known[i].flags & KN_RUMOUR) && !(s.known[i].flags & KN_VISITED) && distTo(s.known[i].x, s.known[i].y) < 400.f)
             { float rx, ry; rumourCentre(s.known[i], rx, ry); add(rx, ry, INK, "A RUMOUR", 2); }
     return n;
+}
+static int firstQuestSlot() { for (int i = 0; i < MAX_QUESTS; i++) if (L->s.quests[i].flags & QF_ACTIVE) return i; return -1; }
+// what the compass's big pin points at (for tests): its name, or null
+const char* compassPrimary(float& x, float& y) { Goal g[8]; int n = compassGoals(g, 8); if (!n) return nullptr; x = g[0].x; y = g[0].y; return g[0].label; }
+// the slip beside the compass, tapped: follow the next quest in hand
+static void compassNextQuest() {
+    int cur = L->s.track ? L->s.track - 1 : firstQuestSlot();
+    for (int k = 1; k <= MAX_QUESTS; k++) {
+        int i = (cur + k + MAX_QUESTS) % MAX_QUESTS;
+        if (L->s.quests[i].flags & QF_ACTIVE) { L->s.track = (uint8_t)(i + 1); dirty(); return; }
+    }
 }
 static void drawCompass() {
     Goal goals[8];
@@ -709,21 +723,29 @@ static void drawMapPage() {
     text(98, 201, ln, INK_SOFT);
 }
 
+static int16_t s_deedY0[MAX_QUESTS], s_deedY1[MAX_QUESTS]; static uint8_t s_deedSlot[MAX_QUESTS]; static int s_deedN = 0;   // (where each deed sits on the page)
 static void drawDeedsPage() {
     const Save& s = L->s;
     textC(138, 22, "DEEDS", INK, 2);
     int y = 42;
     char ln[96];
+    s_deedN = 0;
+    const int tr = s.track ? s.track - 1 : firstQuestSlot();
     for (int i = 0; i < MAX_QUESTS; i++) {
         const QuestRun& q = s.quests[i];
         if (!(q.flags & QF_ACTIVE)) continue;
+        const int y0 = y;
+        if (i == tr) { disc(16, y + 3, 3, INK_RED); text(200, y, "TRACKED", INK_RED); }   // the one the compass follows
+        else ring(16, y + 3, 3, INK_SOFT);
         text(22, y, questTitle(q), q.def <= QD_COURT ? INK_RED : INK);
         y += 10;
         questLine(q, ln, sizeof ln);
         y += 9 * wrapText(30, y, 36, 2, 9, ln, INK_SOFT) + 4;
+        if (s_deedN < MAX_QUESTS) { s_deedY0[s_deedN] = (int16_t)y0; s_deedY1[s_deedN] = (int16_t)(y - 2); s_deedSlot[s_deedN] = (uint8_t)i; s_deedN++; }
         if (y > 196) break;
     }
     if (y == 42) { text(26, y, "NOTHING OWED TO ANYONE. ASK FOR WORK.", INK_SOFT); y += 14; }
+    else if (y < 190) { text(22, y, "TAP A DEED: THE COMPASS FOLLOWS IT", INK_SOFT); y += 12; }
     // the threads you've finished
     int done = 0;
     for (int t = 0; t < 4; t++) if (s.thread[t] == 255) done++;
@@ -939,6 +961,10 @@ static void journalTap(int x, int y) {
         return;
     }
     if (L->page == PG_GEAR) { gearTap(x, y); return; }
+    if (L->page == PG_DEEDS) {                                       // a deed tapped: the compass follows it
+        for (int i = 0; i < s_deedN; i++) if (y >= s_deedY0[i] - 2 && y <= s_deedY1[i]) { L->s.track = (uint8_t)(s_deedSlot[i] + 1); dirty(); hx::fishTick(0.15f); return; }
+        return;
+    }
     if (L->page != PG_MAP || L->under) return;
     if (y >= 194 && y <= 214 && x < 94) {
         if (x < 43) L->mapScale = fminf(L->mapScale * 1.5f, 2.f);
@@ -980,6 +1006,7 @@ bool uiTap(int x, int y) {
     }
     if (L->ui == UI_NONE && L->target < 0 && L->combat < 0 && L->stillFor > 0.6f) {   // the compass's button, or the compass itself
         if (!L->compassOut && (x - 302) * (x - 302) + (y - 222) * (y - 222) <= 14 * 14) { L->compassOut = true; hx::fishTick(0.12f); return true; }
+        if (L->compassOut && L->compassA > 0.5f && x >= 150 && x < 238 && y >= 178 && y <= 210) { compassNextQuest(); hx::fishTick(0.12f); return true; }   // the slip: the next quest
         if (L->compassOut && L->compassA > 0.5f && (x - 274) * (x - 274) + (y - 194) * (y - 194) <= 40 * 40) { L->compassOut = false; hx::fishTick(0.12f); return true; }
     }
     for (int i = 0; i < L->nChips; i++) {
@@ -1043,7 +1070,7 @@ void uiDraw(uint16_t* ov, bool allowed) {
         sig = h32(sig, (uint32_t)(L->mapCx * 4.f) ^ ((uint32_t)(L->mapCy * 4.f) << 12) ^ (uint32_t)(L->mapScale * 1000.f));
         sig = h32(sig, L->s.glimmer ^ (uint32_t)L->s.equipW << 20 ^ (uint32_t)L->s.equipA << 24 ^ (uint32_t)L->s.draughts[0] << 8 ^ (uint32_t)L->s.equipC << 16);
         sig = h32(sig, hash32((uint32_t)(unsigned char)L->talk.text[0] + (uint32_t)strlen(L->talk.text) * 977u + (uint32_t)(unsigned char)L->talk.text[20] + (uint32_t)L->talk.nOpt * 131u));
-        sig = h32(sig, (uint32_t)L->s.nKnown * 977u + L->s.sflags + (uint32_t)L->spellSel * 31u + (uint32_t)L->dream.picked * 7u + (uint32_t)L->s.rises);
+        sig = h32(sig, (uint32_t)L->s.nKnown * 977u + L->s.sflags + (uint32_t)L->spellSel * 31u + (uint32_t)L->dream.picked * 7u + (uint32_t)L->s.rises + (uint32_t)L->s.track * 7919u);
         if (L->ui == UI_TALK || L->ui == UI_TRADE) for (int i = 0; i < 3; i++) sig = h32(sig, L->notes[i].t > 0.f ? (uint32_t)(L->notes[i].t * 8.f) + 1u : 0u);
         if (L->ui == UI_DREAM) sig = h32(sig, (uint32_t)(L->dream.t * 4.f));
         sig = h32(sig, (L->compassOut ? 7u : 0u) + (L->stillFor > 0.6f ? 13u : 0u));

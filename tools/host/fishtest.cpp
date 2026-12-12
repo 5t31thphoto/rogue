@@ -84,6 +84,15 @@ int main() {
   check(end == FS_LANDED, "a sensible angler lands it");
   static char lastLanded[64] = "";
   if (end == FS_LANDED) snprintf(lastLanded, sizeof lastLanded, "%s", fishingSpec().name);
+  {   // the card: up while you admire it, then gone from the screen
+    for (int i = 0; i < 30; i++) frame(0, 0);
+    auto cardPixels = []() { const uint16_t* ov = overlayBuffer(); int n = 0; if (ov && overlayEnabled()) for (int y = 50; y < 190; y++) for (int x = 50; x < 270; x++) n += ov[y * 320 + x] != 0; return n; };
+    const int up = cardPixels();
+    for (int i = 0; i < 300; i++) frame(0, 0);                  // 10 s
+    const int after = cardPixels();
+    printf("  (card pixels: %d while landed, %d ten seconds later; state %d)\n", up, after, fishingView().state);
+    check(up > 1000 && after < 200, "the fish card shows, then leaves the screen");
+  }
   for (int n = 0; n < 6; n++) {                               // more fights, watching where the fish goes
     for (int i = 0; i < 260; i++) frame(0, 0);
     aim(); castTap(); for (int i = 0; i < 40; i++) frame(0, 0);

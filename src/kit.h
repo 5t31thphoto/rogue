@@ -97,14 +97,15 @@ const ActorFrame* figure(uint32_t key, const Recipe& r, uint8_t frame, bool hi =
 // meeting a whole market costs a few frames of slack and never a stall. figureReady: painted already?
 void warm(uint32_t key, const Recipe& r, bool hi = false);
 bool figureReady(uint32_t key, const Recipe& r, uint8_t frame, bool hi = false);
-void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi = false);
-uint8_t walkFrame(float stride);                       // which walk pose (2..9), from a stride (cycles)
+void warmFrame(uint32_t key, const Recipe& r, uint8_t frame, bool hi = false, uint8_t prio = 2);   // prio 0 most urgent .. 3 ahead of need
+uint8_t walkFrame(float stride, bool fine = true);     // the walk frame for a point in the stride (fine: eight; else four)
 // frame bytes: view * 16 + pose. views: 0 front, 1 three-quarter, 2 side (facing screen-left), 3 three-quarter back, 4 back.
 // poses: 0 standing, 1 the gesture, 2..9 the walk, 10 breathing out.
 inline uint8_t frameOf(uint8_t view, uint8_t pose) { return (uint8_t)(view * 16 + pose); }
 void setSculpted(bool on);                             // (the flat front-only painter, for comparison)
 void pump();                                           // (everything queued, now: for sheets and tests)
-uint32_t pumpFor(uint32_t budgetUs);                   // work the queue for at most budgetUs; returns what it used
+uint32_t pumpFor(uint32_t budgetUs, bool strict = false);   // strict: never start a part the time left won't cover
+void     frameTick();                                  // once a frame: what isn't asked for again soon is dropped
 uint32_t nowUs();
 
 // a person, dressed by their role and temperament (roles and traits are rpg's RO_* and TR_* values)

@@ -53,12 +53,13 @@ static const char* SAVE_PATH = "/rogue/save.bin";
 static bool saveValid(const Save& s) { return s.magic == SAVE_MAGIC && s.version == SAVE_VERSION && s.size == (uint16_t)sizeof(Save) && s.level >= 1; }
 static bool readSave(Save& out) {
     static const char* const TRY[2] = {"/rogue/save.bin", "/rogue/save.bin.bak"};
-    const size_t v7 = offsetof(Save, fol);                              // a 7 save: everything up to the follower
+    const size_t v7 = offsetof(Save, fol), v8 = offsetof(Save, track);  // older saves: everything up to what came after them
     for (int i = 0; i < 2; i++) {
         size_t got = 0;
         if (storageReadFile(TRY[i], (uint8_t*)&out, sizeof(Save), &got) && got == sizeof(Save) && saveValid(out)) return true;
-        if (got == v7 && out.magic == SAVE_MAGIC && out.version == 7 && out.size == (uint16_t)v7 && out.level >= 1) {   // carried forward, no one following
-            memset((uint8_t*)&out + v7, 0, sizeof(Save) - v7);
+        const bool old7 = got == v7 && out.version == 7 && out.size == (uint16_t)v7, old8 = got == v8 && out.version == 8 && out.size == (uint16_t)v8;
+        if ((old7 || old8) && out.magic == SAVE_MAGIC && out.level >= 1) {   // carried forward: what's new starts empty
+            memset((uint8_t*)&out + got, 0, sizeof(Save) - got);
             out.version = SAVE_VERSION; out.size = (uint16_t)sizeof(Save);
             return true;
         }
@@ -152,22 +153,25 @@ void rpgMove(float stepX, float stepY) {               // the step as the field 
 }
 
 void rpgUpdate(float dt, float t, float yaw, float distance, float walkSpeed) {
-    {   // The builder's slice of this frame, sized from the frame itself: the world's own cost (the whole frame, less what
-        // the builder took last time) is measured and smoothed, and the builder may add a fifth of it, between 0.8 and
-        // 5 ms. A frame that came in heavy (a burst of scenery) gets only the floor. Parts are small and their costs
-        // are tracked, so a slice is never overrun by more than one part; a crowd takes more frames, never longer ones.
-        // People and creatures take turns going first, so neither waits behind the other.
-        static uint32_t lastT = 0, lastBuild = 0, worldAvg = 40000;
+    {   // The builder's time: an allowance that fills by a seventh of the world's measured frame each frame (between 0.6
+        // and 4 ms) and holds at most 14 ms. A part is only started when what's left of the allowance covers what that
+        // kind of part has been costing, so on average the builder never takes more than its share, however much is
+        // queued and however dear a part is on this hardware. (Full allowance: one part goes regardless, so nothing
+        // can stall behind a costly part.) People and creatures take turns going first.
+        static uint32_t lastT = 0, lastBuild = 0, worldAvg = 40000, credit = 0;
         static bool peopleFirst = true;
+        const uint32_t CAP = 14000;
         const uint32_t now = kit::nowUs();
+        kit::frameTick();
         if (lastT) {
             const uint32_t period = now - lastT, world = period > lastBuild ? period - lastBuild : 0;
-            const bool heavy = world > worldAvg + worldAvg / 4;
             worldAvg = (worldAvg * 7 + (world < 200000 ? world : 200000)) / 8;
-            uint32_t budget = worldAvg / 5;
-            budget = heavy ? 800 : budget < 800 ? 800 : budget > 5000 ? 5000 : budget;
-            uint32_t used = peopleFirst ? kit::pumpFor(budget) : bestiaryPumpFor(budget);
-            if (used < budget) used += peopleFirst ? bestiaryPumpFor(budget - used) : kit::pumpFor(budget - used);   // (the second only if there's room)
+            uint32_t fill = worldAvg / 7; fill = fill < 600 ? 600 : fill > 4000 ? 4000 : fill;
+            credit = credit + fill > CAP ? CAP : credit + fill;
+            const bool strict = credit < CAP;
+            uint32_t used = peopleFirst ? kit::pumpFor(credit, strict) : bestiaryPumpFor(credit, strict);
+            if (used < credit) used += peopleFirst ? bestiaryPumpFor(credit - used, true) : kit::pumpFor(credit - used, true);
+            credit = used >= credit ? 0 : credit - used;
             lastBuild = used;
             peopleFirst = !peopleFirst;
         }

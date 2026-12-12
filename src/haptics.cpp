@@ -1,4 +1,5 @@
 #include "haptics.h"
+#include "input.h"
 #include "scene.h"
 #include <M5Unified.h>
 #include <math.h>
@@ -44,7 +45,7 @@ static void vib(uint8_t v) {
     if (v != 0 && now - s_lastWrite < 4) return;
     s_now = v;
     s_lastWrite = now;
-    M5.Power.setVibration(v);
+    mantis::inputBusLock(); M5.Power.setVibration(v); mantis::inputBusUnlock();   // (the bus is the input task's too)
 }
 
 static void gesture(const Key* k, int n, float scale) {

@@ -2,6 +2,7 @@
 // LCD push on core 0, everything else here on core 1.
 #include <M5Unified.h>
 #include "sim.h"
+#include "input.h"
 #include "universe.h"
 #include "field.h"
 #include "scene.h"
@@ -35,11 +36,7 @@ static float stepPhase = 0.65f;
 static int lastBeat = -1;
 
 // Long press anywhere on the screen: sound off / on. The motor keeps going either way.
-static uint32_t touchDown = 0;
-static int touchX0 = 0, touchY0 = 0;
-static bool longFired = false;
 static uint32_t muteIconAt = 0;
-static bool tapPending = false;
 static int tapX = 0, tapY = 0;
 static uint8_t prevFishState = 0;
 static uint32_t landedAt = 0;
@@ -66,27 +63,23 @@ static bool loadMute() {
 #endif
 }
 
+// Taps and holds arrive from the input task (input.cpp), timed on its own clock: none is lost to a slow frame.
+static int s_tapQ[8][2]; static int s_tapQn = 0;
 static void serviceTouch() {
-    auto td = M5.Touch.getDetail();
-    uint32_t now = millis();
-    mantis::rpgTouch(td.isPressed(), td.x, td.y);              // the journal's map pans under a finger
-    const bool rpgHeld = mantis::rpgCapturesTouch();
-    if (td.wasPressed()) { touchDown = now; touchX0 = td.x; touchY0 = td.y; longFired = false; }
-    else if (td.isPressed() && touchDown) {
-        if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;          // a drag, not a hold
-        else if (!longFired && !rpgHeld && now - touchDown > 650) {
-            longFired = true;
-            if (touchY0 < 240 && !mantis::wallActive() && !mantis::jarActive() && mantis::rpgHold(touchX0, touchY0)) return;   // held on someone: a follower (not the mute)
-            bool m = !mantis::audioMuted();
-            mantis::audioSetMuted(m);
-            saveMute(m);
-            hx::confirmMute(m);
-            muteIconAt = now;
-        }
-    }
-    if (td.wasReleased()) {
-        if (touchDown && !longFired && now - touchDown < 350 && touchY0 < 240) { tapPending = true; tapX = touchX0; tapY = touchY0; }   // a short tap on the screen
-        touchDown = 0;
+    bool down; int x, y;
+    mantis::inputTouchNow(down, x, y);
+    mantis::rpgTouch(down, x, y);                              // the journal's map pans under a finger
+    mantis::InputEvent e;
+    while (mantis::inputNextEvent(e)) {
+        if (e.kind == mantis::IN_TAP) { if (s_tapQn < 8) { s_tapQ[s_tapQn][0] = e.x; s_tapQ[s_tapQn][1] = e.y; s_tapQn++; } continue; }
+        // a hold: on someone, a follower; anywhere else, the mute
+        if (mantis::rpgCapturesTouch()) continue;
+        if (e.y < 240 && !mantis::wallActive() && !mantis::jarActive() && mantis::rpgHold(e.x, e.y)) continue;
+        bool m = !mantis::audioMuted();
+        mantis::audioSetMuted(m);
+        saveMute(m);
+        hx::confirmMute(m);
+        muteIconAt = millis();
     }
 }
 
@@ -161,8 +154,11 @@ void setup() {
     hx::begin();
     mantis::audioBegin();
     if (loadMute()) { mantis::audioSetMuted(true); muteIconAt = millis(); }
+    mantis::inputBegin();                         // touch, buttons and the IMU on their own 10 ms clock from here on
 }
 
+
+static bool s_btnBHold = false, s_btnBClick = false, s_btnCPress = false, s_btnAPress = false;
 
 void loop() {
     static uint32_t prev = micros();
@@ -174,25 +170,34 @@ void loop() {
     const float t = millis() / 1000.0f;
 
     bool trying = false;
-    mantis::updateControls(dt, currentYaw, currentSpeed, trying);   // calls M5.update()
+#ifdef HOST
+    mantis::inputService();                                   // (on the device the input task does this every 10 ms)
+#endif
+    {   // the turn as measured on the input task's clock, whatever this frame took
+        static uint32_t prevRead = micros();
+        const float realDt = (micros() - prevRead) / 1e6f; prevRead = micros();
+        mantis::controlsRead(realDt, currentYaw, currentSpeed, trying);
+    }
     if (mantis::fishingActive() || mantis::wallActive() || mantis::jarActive() || mantis::rpgBlocksWalking()) { currentSpeed = 0.f; trying = false; }   // the rod is out / a page or a person has you: tilts don't walk
     serviceTouch();
-    if (M5.BtnB.wasHold()) {                                  // middle button, held: the lantern
+    mantis::inputButtons(s_btnBHold, s_btnBClick, s_btnCPress, s_btnAPress);
+    if (s_btnBHold) {                                         // middle button, held: the lantern
         mantis::renderSetFlashlight(!mantis::renderFlashlight());
         mantis::sfxFish(mantis::FISH_LIGHT, 0.f); hx::fishTick(0.3f);
-    } else if (M5.BtnB.wasClicked() && !mantis::rpgCapturesTouch()) {   // middle button, tapped: the bug jar
+    } else if (s_btnBClick && !mantis::rpgCapturesTouch()) {   // middle button, tapped: the bug jar
         if (mantis::jarActive()) mantis::jarClose();
         else if (!mantis::wallActive()) mantis::jarOpen();
     }
-    if (M5.BtnC.wasPressed()) {                               // the right touch button: the journal (the catch wall lives in it)
+    if (s_btnCPress) {                                        // the right touch button: the journal (the catch wall lives in it)
         if (mantis::wallActive()) mantis::wallClose();
         else if (mantis::jarActive()) mantis::jarClose();
         else mantis::rpgButtonC();
     }
-    if (M5.BtnA.wasPressed()) {                               // the left touch button: a sketch of the scene (a screenshot to SD)
+    if (s_btnAPress) {                                        // the left touch button: a sketch of the scene (a screenshot to SD)
         if (mantis::storageScreenshot()) { mantis::sfxFish(mantis::FISH_SHUTTER, 0.f); hx::fishTick(0.5f); }
         mantis::rpgNoteSketch();
     }
+    s_btnBHold = s_btnBClick = s_btnCPress = s_btnAPress = false;   // (handled)
     fpsAvg += (1.f / dt - fpsAvg) * 0.05f;
 
     float want = currentSpeed > 0.02f ? currentSpeed * dt * 9.0f * mantis::rpgWalkScale() : 0.f;
@@ -239,8 +244,8 @@ void loop() {
         if (sc.meteors > 0.5f && pt <= 0.5f) mantis::rpgNoteMoment(mantis::MOMENT_GOLDEN);
         pr = sc.rainbow; pa = sc.aurora; pm = sc.murmur; pt = sc.meteors;
     }
-    if (tapPending) {
-        tapPending = false;
+    for (int qi = 0; qi < s_tapQn; qi++) {                    // every tap since the last frame, in order
+        tapX = s_tapQ[qi][0]; tapY = s_tapQ[qi][1];
         if (mantis::jarActive()) mantis::jarTap(tapX, tapY);
         else if (mantis::wallActive()) mantis::wallTap(tapX, tapY);
         else if (mantis::fishingActive() && !mantis::rpgCapturesTouch()) mantis::fishingTap(currentYaw, totalDistance);   // the rod is out: taps are for the line
@@ -250,6 +255,7 @@ void loop() {
         else if (!mantis::rpgInCombat()) mantis::fishingTap(currentYaw, totalDistance);
     }
 
+    s_tapQn = 0;
     if (!mantis::jarActive()) mantis::fishingUpdate(dt, currentYaw, totalDistance, mantis::controlsPitchDeg(), mantis::controlsFlickDps(), sc);   // fishing waits while the jar is open
     mantis::bugsUpdate(dt, currentYaw, totalDistance, walkSpeed, sc);
     {   // landed: hold it up on the trophy card; a moment later it's saved to the card

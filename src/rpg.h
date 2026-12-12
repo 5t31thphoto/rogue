@@ -81,6 +81,8 @@ int   rpgActorViews(ActorView* out, int max);
 struct ShotView { float x0, y0, x1, y1, t; uint8_t kind; };   // 0 sling stone, 1 arrow, 2 moth bolt, 3 foe dust
 int   rpgShotViews(ShotView* out, int max);
 // roads near the player: segment ends in absolute metres, each road's half width (traffic), and the player's position
+void  roadsCache();                                           // (the roads near you, refreshed for rpgOnRoad)
+bool  rpgOnRoad(float relX, float relY);                      // a spot (relative to you) on a road or footpath, or a stride beside one
 int   rpgRoadsNear(float* abxy, int maxRoads, float& px, float& py, float* halfW);
 bool  rpgShadeView(float& x, float& y);                       // your dropped glimmer, relative position
 float rpgWound();                                             // 0 hale .. 1 near falling

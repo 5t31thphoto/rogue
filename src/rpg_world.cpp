@@ -379,7 +379,22 @@ void worldPins() {
 
 void worldTick(float dt) {
     (void)dt;
+    static int lastNear = -1; static float lastPx = 1e9f, lastPy = 1e9f;
+    const bool rebuilt = L->nearDirty || cellOf(L->s.px) != L->nearCx || cellOf(L->s.py) != L->nearCy;
     worldRefreshNear(false);
+    {   // the roads near you: cached for the near field (nothing grows on them), refreshed as the places around you change
+        static bool hooked = false;
+        if (!hooked) { fieldSetRoadTest(::mantis::rpgOnRoad); hooked = true; }
+        static float tickPx = 1e9f, tickPy = 1e9f;
+        const float jx = L->s.px - tickPx, jy = L->s.py - tickPy;
+        const bool jumped = jx * jx + jy * jy > 5.f * 5.f;              // carried somewhere (a ferry, a door, a waking): the field was just re-grown
+        tickPx = L->s.px; tickPy = L->s.py;
+        const float mx = L->s.px - lastPx, my = L->s.py - lastPy;
+        if (rebuilt || jumped || L->nNear != lastNear || mx * mx + my * my > 20.f * 20.f) {
+            ::mantis::roadsCache(); fieldClearRoads(jumped);
+            lastNear = L->nNear; lastPx = L->s.px; lastPy = L->s.py;
+        }
+    }
     if (L->inside) return;                                             // the room pins its own (interiorTick)
     if (L->under) { worldPins(); return; }
     for (int i = 0; i < L->nNear; i++) {
@@ -401,62 +416,97 @@ void worldTick(float dt) {
 
 using namespace rpg;
 
+// The roads and footpaths near you. Each place joins the nearest settlement it can (a settlement: the one nearest it;
+// anything else, if a settlement is within 140 m). Shortest first, and a way that would cross one already laid isn't
+// laid: the paths read as a network, never a knot.
+// How wide a way is depends on where it goes: to a town, a road; between villages, a lane; between hamlets and hearths,
+// a path; to the tower, a rumoured place or any lone site (a shrine, a ruin, a cave), a narrow footpath.
+static float wayWidth(uint8_t a, uint8_t b) {                       // (half-width, metres)
+    auto lone = [](uint8_t k) { return !(isSettlement(k) || k == ST_HEARTH); };   // the tower is a destination, not a settlement
+    if (lone(a) || lone(b)) return 0.45f;                              // a footpath
+    if (a == ST_TOWN || b == ST_TOWN) return 1.1f;                    // a road
+    if (a == ST_VILLAGE || b == ST_VILLAGE) return 0.8f;              // a lane
+    return 0.55f;                                                      // a path
+}
+static bool crosses(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy) {
+    auto shared = [](float x0, float y0, float x1, float y1) { return fabsf(x0 - x1) < 1.f && fabsf(y0 - y1) < 1.f; };
+    if (shared(ax, ay, cx, cy) || shared(ax, ay, dx, dy) || shared(bx, by, cx, cy) || shared(bx, by, dx, dy)) return false;   // (meeting at a place is a crossroads, not a crossing)
+    auto side = [](float px, float py, float qx, float qy, float rx, float ry) { return (qx - px) * (ry - py) - (qy - py) * (rx - px); };
+    const float d1 = side(ax, ay, bx, by, cx, cy), d2 = side(ax, ay, bx, by, dx, dy), d3 = side(cx, cy, dx, dy, ax, ay), d4 = side(cx, cy, dx, dy, bx, by);
+    return ((d1 > 0.f) != (d2 > 0.f)) && ((d3 > 0.f) != (d4 > 0.f));
+}
 int rpgRoadsNear(float* abxy, int maxRoads, float& px, float& py, float* halfW) {
     if (!L || L->inside) return 0;
     px = L->s.px; py = L->s.py;
-    struct Cand { float ax, ay, bx, by, hw, d; };
-    Cand c[24];
-    int nc = 0;
-    auto consider = [&](float ax, float ay, float bx, float by, float hw) {
+    struct Cand { float ax, ay, bx, by, hw, len, d; };
+    Cand c[24], keep[24];
+    int nc = 0, nk = 0;
+    auto add = [&](float ax, float ay, float bx, float by, float hw) {
         if (nc >= 24) return;
+        for (int i = 0; i < nc; i++)                                    // the same way found from both ends
+            if ((fabsf(c[i].ax - bx) < 0.5f && fabsf(c[i].ay - by) < 0.5f && fabsf(c[i].bx - ax) < 0.5f && fabsf(c[i].by - ay) < 0.5f) ||
+                (fabsf(c[i].ax - ax) < 0.5f && fabsf(c[i].ay - ay) < 0.5f && fabsf(c[i].bx - bx) < 0.5f && fabsf(c[i].by - by) < 0.5f)) return;
         float vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
         float t = l2 > 1e-3f ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0.f;
         t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
-        float qx = ax + vx * t - px, qy = ay + vy * t - py, d = sqrtf(qx * qx + qy * qy);
-        if (d > 56.f) return;
-        for (int i = 0; i < nc; i++)                                    // the same road found from both ends
-            if ((fabsf(c[i].ax - bx) < 0.5f && fabsf(c[i].ay - by) < 0.5f && fabsf(c[i].bx - ax) < 0.5f && fabsf(c[i].by - ay) < 0.5f) ||
-                (fabsf(c[i].ax - ax) < 0.5f && fabsf(c[i].ay - ay) < 0.5f && fabsf(c[i].bx - bx) < 0.5f && fabsf(c[i].by - by) < 0.5f)) return;
-        c[nc++] = {ax, ay, bx, by, hw, d};
+        float qx = ax + vx * t - px, qy = ay + vy * t - py;
+        c[nc++] = {ax, ay, bx, by, hw, sqrtf(l2), sqrtf(qx * qx + qy * qy)};
     };
     if (L->under) {                                                     // underground: the one way through
-        consider(L->delveX, L->delveY, L->delveX + cosf(L->delveYaw) * 150.f, L->delveY + sinf(L->delveYaw) * 150.f, 1.3f);
+        add(L->delveX, L->delveY, L->delveX + cosf(L->delveYaw) * 150.f, L->delveY + sinf(L->delveYaw) * 150.f, 1.3f);
     } else {
-        consider(HEARTH0_X, HEARTH0_Y, TOWER_X - 3.4f, TOWER_Y + 3.4f, 1.0f);   // the old road, to the tower's door step
         for (int i = 0; i < L->nNear; i++) {
             const Site& a = L->near[i];
-            bool settle = isSettlement(a.kind) || a.kind == ST_HEARTH || a.kind == ST_TOWER;
-            int want = a.kind == ST_TOWN ? 2 : 1;
-            for (int k = 0; k < want; k++) {
-                int best = -1; float bd = 1e9f;
-                for (int j = 0; j < L->nNear; j++) {
-                    if (j == i) continue;
-                    const Site& b = L->near[j];
-                    bool bs = isSettlement(b.kind) || b.kind == ST_HEARTH || b.kind == ST_TOWER;
-                    if (!bs) continue;
-                    if (!settle && b.kind == ST_HEARTH) continue;           // a shrine's path leads to folk, not a campfire
-                    float dx = b.x - a.x, dy = b.y - a.y, dd = dx * dx + dy * dy;
-                    if (k == 1 && j == best) continue;
-                    if (dd < bd && dd < 280.f * 280.f) {
-                        bool taken = false;
-                        if (k == 1) for (int q = 0; q < nc; q++) if (fabsf(c[q].bx - b.x) < 0.5f && fabsf(c[q].by - b.y) < 0.5f && fabsf(c[q].ax - a.x) < 0.5f) taken = true;
-                        if (!taken) { bd = dd; best = j; }
-                    }
-                }
-                if (best < 0) break;
-                const Site& b = L->near[best];
-                float hw = 0.75f;
-                if (settle) hw = (a.kind == ST_TOWN || b.kind == ST_TOWN) ? 1.7f : (a.kind == ST_VILLAGE || b.kind == ST_VILLAGE) ? 1.3f : 1.0f;
-                consider(a.x, a.y, b.x, b.y, hw);
-                if (k == 0 && want == 2) { /* second neighbour next */ }
+            const bool settle = isSettlement(a.kind) || a.kind == ST_HEARTH || a.kind == ST_TOWER;
+            int best = -1; float bd = settle ? 280.f * 280.f : 140.f * 140.f;
+            for (int j = 0; j < L->nNear; j++) {
+                if (j == i) continue;
+                const Site& b = L->near[j];
+                if (!(isSettlement(b.kind) || b.kind == ST_HEARTH || b.kind == ST_TOWER)) continue;
+                if (!settle && b.kind == ST_HEARTH) continue;               // a shrine's path leads to folk, not a campfire
+                float dx = b.x - a.x, dy = b.y - a.y, dd = dx * dx + dy * dy;
+                if (dd < bd) { bd = dd; best = j; }
             }
+            if (best < 0) continue;
+            const Site& b = L->near[best];
+            add(a.x, a.y, b.x, b.y, wayWidth(a.kind, b.kind));
         }
     }
-    // the nearest few
-    for (int i = 0; i < nc; i++) for (int j = i + 1; j < nc; j++) if (c[j].d < c[i].d) { Cand t = c[i]; c[i] = c[j]; c[j] = t; }
-    int n = nc < maxRoads ? nc : maxRoads;
-    for (int i = 0; i < n; i++) { abxy[i * 4] = c[i].ax; abxy[i * 4 + 1] = c[i].ay; abxy[i * 4 + 2] = c[i].bx; abxy[i * 4 + 3] = c[i].by; halfW[i] = c[i].hw; }
+    // lay them shortest first, the old road before all; none may cross one already laid
+    for (int i = 0; i < nc; i++) for (int j = i + 1; j < nc; j++) if (c[j].len < c[i].len) { Cand t = c[i]; c[i] = c[j]; c[j] = t; }
+    if (!L->under) {                                                    // the old road, to the tower's door step: always there
+        keep[nk++] = {HEARTH0_X, HEARTH0_Y, TOWER_X - 3.4f, TOWER_Y + 3.4f, 0.45f, 0.f, 0.f};   // (to the tower: a footpath)
+        float vx = keep[0].bx - keep[0].ax, vy = keep[0].by - keep[0].ay, l2 = vx * vx + vy * vy;
+        float t = l2 > 1e-3f ? ((px - keep[0].ax) * vx + (py - keep[0].ay) * vy) / l2 : 0.f; t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        float qx = keep[0].ax + vx * t - px, qy = keep[0].ay + vy * t - py; keep[0].d = sqrtf(qx * qx + qy * qy);
+    }
+    for (int i = 0; i < nc && nk < 24; i++) {
+        bool ok = true;
+        for (int k = 0; k < nk && ok; k++) if (crosses(c[i].ax, c[i].ay, c[i].bx, c[i].by, keep[k].ax, keep[k].ay, keep[k].bx, keep[k].by)) ok = false;
+        if (ok) keep[nk++] = c[i];
+    }
+    // the nearest few, within sight
+    int m = 0;
+    for (int i = 0; i < nk; i++) if (keep[i].d <= 56.f) keep[m++] = keep[i];
+    for (int i = 0; i < m; i++) for (int j = i + 1; j < m; j++) if (keep[j].d < keep[i].d) { Cand t = keep[i]; keep[i] = keep[j]; keep[j] = t; }
+    int n = m < maxRoads ? m : maxRoads;
+    for (int i = 0; i < n; i++) { abxy[i * 4] = keep[i].ax; abxy[i * 4 + 1] = keep[i].ay; abxy[i * 4 + 2] = keep[i].bx; abxy[i * 4 + 3] = keep[i].by; halfW[i] = keep[i].hw; }
     return n;
+}
+
+// is this spot (relative to you) on a road or footpath, or just beside one? (the near field keeps them clear)
+static float s_rd[8 * 4], s_rw[8]; static int s_rn = 0; static float s_rpx = 0.f, s_rpy = 0.f;
+void roadsCache() { s_rn = rpgRoadsNear(s_rd, 8, s_rpx, s_rpy, s_rw); }
+bool rpgOnRoad(float relX, float relY) {
+    if (!L || L->inside) return false;
+    const float wx = L->s.px + relX, wy = L->s.py + relY;
+    for (int i = 0; i < s_rn; i++) {
+        const float ax = s_rd[i * 4], ay = s_rd[i * 4 + 1], vx = s_rd[i * 4 + 2] - ax, vy = s_rd[i * 4 + 3] - ay, l2 = vx * vx + vy * vy;
+        float t = l2 > 1e-3f ? ((wx - ax) * vx + (wy - ay) * vy) / l2 : 0.f; t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        const float qx = ax + vx * t - wx, qy = ay + vy * t - wy, r = s_rw[i] + 1.4f;   // (the road and a stride either side)
+        if (qx * qx + qy * qy < r * r) return true;
+    }
+    return false;
 }
 
 bool rpgShadeView(float& x, float& y) {

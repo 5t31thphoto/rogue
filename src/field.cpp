@@ -53,6 +53,17 @@ static void spawnUnder(FieldObj& o) {
     if (p < 0.26f) { o.type = OBJ_BOULDER; o.a = 0.2f + frand() * 0.5f; o.radius = o.a * 0.9f; o.solid = o.a > 0.35f; return; }   // rubble
 }
 
+static bool (*s_roadTest)(float relX, float relY) = nullptr;
+void fieldSetRoadTest(bool (*fn)(float relX, float relY)) { s_roadTest = fn; }
+// the roads have changed: clear what stands on them (but not within 14 m of you: nothing vanishes before your eyes)
+void fieldClearRoads(bool all) {                               // (all: everywhere: the field was just re-grown round you)
+    if (!s_roadTest || s_inside) return;
+    for (int i = 0; i < FIELD_N - PIN_N; i++) {
+        FieldObj& o = s_obj[i];
+        if (o.type == OBJ_NONE || (!all && o.x * o.x + o.y * o.y < 14.f * 14.f)) continue;
+        if (s_roadTest(o.x, o.y)) { o.type = OBJ_NONE; o.solid = false; o.radius = 0.f; }
+    }
+}
 static void spawn(FieldObj& o, float angle, float range, float distance) {
     o.x = range * cosf(angle);
     o.y = range * sinf(angle);
@@ -64,6 +75,7 @@ static void spawn(FieldObj& o, float angle, float range, float distance) {
     o.var = 0;
     o.wet = false;
     if (s_inside) { o.type = OBJ_NONE; o.solid = false; return; }
+    if (s_roadTest && s_roadTest(o.x, o.y)) return;            // Rogue Mantis: nothing grows on a road or footpath
     if (s_under) { spawnUnder(o); return; }
     const float D = distance + range;
     float lk = lakeField(angle, D);
