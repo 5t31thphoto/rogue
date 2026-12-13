@@ -1,5 +1,5 @@
 # ROGUE MANTIS — an adventure in a dreaming world
-
+ 
 A roguelike adventure RPG for the **M5Stack Core2**, built on the **MantisPlanet** engine (v40). Oblivion's
 learn-by-doing and radiant errands, Dark Souls' walk-back-for-your-light, Breath of the Wild's open wandering and the
 Fighting Fantasy / *Sorcery!* books' voice, in a pocket world that dreams itself as you walk.
