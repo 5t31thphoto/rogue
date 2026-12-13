@@ -1,4 +1,17 @@
-# Rogue Mantis: checkpoint 0.7.0 status
+# Rogue Mantis: checkpoint 0.7.1 status
+
+0.7.1: fixes 0.7.0's dead boot (no sound, no controls).
+
+* **The cause.** Loading the save read the whole save record onto the stack (`loadNow` in `rpg_char.cpp`). That runs
+  inside `setup()`, on Arduino's 8 KB loop-task stack, under the SD driver's own frames. 0.7.0's save (v10, with the
+  follower roster) grew the record to 3.5 KB, and the boot overran the stack. Sound and controls are the last things
+  `setup()` starts (`audioBegin`, `inputBegin`), so they were the ones lost. The libraries were already pinned and
+  hadn't changed; it was this.
+* **The fix.** The save is now read into a PSRAM buffer and copied into the game state, the way the art pack is
+  loaded. The boot path's stack use drops from 3.6 KB to under 100 bytes, well below where 0.6.4 ran. Nothing else
+  in 0.7.0 keeps a large record on the stack (checked frame by frame against 0.6.4).
+
+## 0.7.0
 
 0.7.0: followers, built to docs/FOLLOWERS.md Part 2 (all six steps), and travellers to meet. Save v10 (v7-v9 saves
 load; what's new starts empty).

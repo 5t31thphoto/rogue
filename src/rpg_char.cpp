@@ -103,12 +103,18 @@ static void ensureLive() { if (!L) L = (Live*)memSlow(sizeof(Live)); }
 static bool loadNow(uint32_t& seed, float& distance, float& yaw) {
     ensureLive();
     if (!L) return false;
-    Save tmp;
-    if (!readSave(tmp)) return false;
-    L->s = tmp;
-    L->loaded = true;
-    seed = tmp.seed; distance = tmp.distance; yaw = tmp.yaw;
-    return true;
+    // read into PSRAM, never onto the stack: this runs inside setup() on the 8 KB loop task, under the SD driver's own
+    // frames, and a whole Save there (3.5 KB at v10) left no room (0.7.0: the boot overran it; no sound, no input)
+    Save* tmp = (Save*)memSlow(sizeof(Save));
+    if (!tmp) return false;
+    const bool ok = readSave(*tmp);
+    if (ok) {
+        L->s = *tmp;
+        L->loaded = true;
+        seed = tmp->seed; distance = tmp->distance; yaw = tmp->yaw;
+    }
+    free(tmp);
+    return ok;
 }
 static void initNow(uint32_t seed) {
     ensureLive();
