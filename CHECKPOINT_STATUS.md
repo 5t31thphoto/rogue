@@ -1,4 +1,19 @@
-# Rogue Mantis: checkpoint 0.7.1 status
+# Rogue Mantis: checkpoint 0.7.2 status
+
+0.7.2: the real fix for no sound and no controls (0.7.0 and 0.7.1).
+
+* **The cause.** Touch, the buttons, the IMU and the sound each run on their own task (`input.cpp`, `audio.cpp`).
+  Both tasks are created at the very end of `setup()`, and a task's stack must come from internal RAM. By then,
+  `memFast()` and the audio buffers have filled internal RAM greedily; they only spill to PSRAM once it's full. So
+  whether two 6 KB stacks still fit came down to what scraps were left. A small change in the game's static memory
+  left too little, both task creations failed silently, and the game ran on without them. The screen and the actors
+  were still alive; input and sound were gone. 0.7.1's diagnosis (the save loading on the stack) was wrong; that
+  change is harmless and stays.
+* **The fix.** One stack's worth of internal RAM (7 KB) for each task is taken at the start of `setup()`, before
+  anything greedy, and released just before that task is created (`memReserveTasks` / `memReleaseTask` in
+  `mem.h`). The tasks no longer depend on what's left over, however big the game grows.
+
+## 0.7.1
 
 0.7.1: fixes 0.7.0's dead boot (no sound, no controls).
 

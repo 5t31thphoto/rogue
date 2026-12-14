@@ -107,6 +107,7 @@ void setup() {
     cfg.internal_mic = false;                 // the Core2 shares one I2S port: the speaker keeps it
     M5.begin(cfg);
     mantis::audioSpeakerBegin();
+    mantis::memReserveTasks();                    // internal RAM for the input and audio tasks' stacks, before anything greedy
     M5.Display.setRotation(1);
     M5.Display.setBrightness(110);
     if (M5.Imu.isEnabled()) {

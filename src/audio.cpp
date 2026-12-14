@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "audio_int.h"
+#include "mem.h"
 #include <string.h>
 #ifndef HOST
 #include <M5Unified.h>
@@ -144,6 +145,7 @@ void audioBegin() {
     natureInit();
     musicInit();
 #ifndef HOST
+    memReleaseTask();                                                            // (its stack, kept since the start of setup)
     xTaskCreatePinnedToCore(audioTask, "audio", 6144, nullptr, 4, nullptr, 0);   // above the LCD push (2), below the driver (5)
 #endif
 }

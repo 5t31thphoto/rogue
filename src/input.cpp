@@ -1,6 +1,7 @@
 // Input on its own clock (see input.h).
 #include "input.h"
 #include "sim.h"
+#include "mem.h"
 #include <M5Unified.h>
 
 #ifndef HOST
@@ -105,6 +106,7 @@ void inputBegin() {
 #ifndef HOST
     if (s_bus) return;
     s_bus = xSemaphoreCreateMutex();
+    memReleaseTask();                                  // (its stack, kept since the start of setup)
     xTaskCreatePinnedToCore(inputTask, "input", 6144, nullptr, 3, nullptr, 0);   // above the LCD push (2), below audio (4); (6 KB: the bias it learns is saved to NVS from here)
 #endif
 }
